@@ -5,10 +5,19 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 
 os.environ.setdefault("API_TOKEN", "test-token")
 os.environ.setdefault("DATABASE_URL", "postgresql+psycopg://pet:local_dev_only@localhost/pet_test")
+
+database_url = make_url(os.environ["DATABASE_URL"])
+if (
+    database_url.drivername != "postgresql+psycopg"
+    or database_url.host not in {"localhost", "127.0.0.1", "::1"}
+    or database_url.database != "pet_test"
+    or database_url.query
+):
+    raise ValueError("Tests require a disposable PostgreSQL database named pet_test on loopback")
 
 from app.core.config import Settings  # noqa: E402
 from app.db.database import build_engine  # noqa: E402
