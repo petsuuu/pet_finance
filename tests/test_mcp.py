@@ -1000,24 +1000,34 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
     accounts = []
     for name in ("Origin", "Destination"):
         response = mcp_client.post(
-            "/api/v1/accounts", headers=headers,
+            "/api/v1/accounts",
+            headers=headers,
             json={"name": name, "opening_balance": "100"},
         )
         assert response.status_code == 201, response.text
         accounts.append(response.json()["id"])
 
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        response = rpc(mcp_client, token, "tools/call", {
-            "name": name, "arguments": arguments,
-        })
+        response = rpc(
+            mcp_client,
+            token,
+            "tools/call",
+            {
+                "name": name,
+                "arguments": arguments,
+            },
+        )
         assert response.status_code == 200, response.text
         result: dict[str, Any] = response.json()["result"]
         return result
 
     body = {
-        "account_id": accounts[0], "target_account_id": accounts[1],
-        "amount": "20", "description": "Transfer test",
-        "transaction_date": "2025-01-01", "idempotency_key": "mcp-transfer",
+        "account_id": accounts[0],
+        "target_account_id": accounts[1],
+        "amount": "20",
+        "description": "Transfer test",
+        "transaction_date": "2025-01-01",
+        "idempotency_key": "mcp-transfer",
     }
     before = mcp_client.get("/api/v1/accounts", headers=headers).json()
     assert call("create_transfer", {"body": body}).get("isError")
@@ -1027,14 +1037,18 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
     replay = call("create_transfer", {"body": body, "confirmed": True})
     assert replay["structuredContent"]["id"] == first["structuredContent"]["id"]
     observed = {
-        "account_id": accounts[0], "observed_balance": "75", "reason": "Test statement",
+        "account_id": accounts[0],
+        "observed_balance": "75",
+        "reason": "Test statement",
     }
     result = call("reconciliation_preview", {"body": observed})
     assert not result.get("isError"), result
     preview = result["structuredContent"]
     commit = {
-        **observed, "expected_balance": "80",
-        "preview_token": preview["preview_token"], "idempotency_key": "mcp-reconcile",
+        **observed,
+        "expected_balance": "80",
+        "preview_token": preview["preview_token"],
+        "idempotency_key": "mcp-reconcile",
     }
     assert call("reconciliation_commit", {"body": commit}).get("isError")
     result = call("reconciliation_commit", {"body": commit, "confirmed": True})
