@@ -21,6 +21,12 @@ def migrate() -> Iterator[None]:
     config = Config("alembic.ini")
     command.upgrade(config, "head")
     yield
+    # The signed-adjustment downgrade intentionally rejects negative ledger rows.
+    # Clear only the disposable test database before testing migration reversibility.
+    engine = build_engine(Settings().database_url)
+    with engine.begin() as connection:
+        connection.execute(text("TRUNCATE transactions CASCADE"))
+    engine.dispose()
     command.downgrade(config, "base")
     command.upgrade(config, "head")
     command.downgrade(config, "base")
