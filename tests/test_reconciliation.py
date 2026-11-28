@@ -38,3 +38,30 @@ def test_signed_reconciliation(client: TestClient, observed: str) -> None:
     assert Decimal(str(accounts[0]["current_balance"])) == Decimal(observed)
     audit = client.get("/api/v1/audit/transactions").json()
     assert any(row["action"] == "RECONCILE" for row in audit)
+
+
+def test_reconciliation_rejects_modified_preview_without_mutation(client: TestClient) -> None:
+    account = client.post(
+        "/api/v1/accounts", json={"name": "Protected", "opening_balance": "100"}
+    ).json()["id"]
+    body = {"account_id": account, "observed_balance": "80", "reason": "Statement"}
+    preview = client.post("/api/v1/reconciliation/preview", json=body).json()
+    request = {
+        **body,
+        "expected_balance": "100",
+        "preview_token": preview["preview_token"],
+        "idempotency_key": "protected-reconciliation",
+    }
+    before = client.get("/api/v1/accounts").json()
+    history = client.get("/api/v1/audit/transactions").json()
+    for changes in (
+        {"observed_balance": "1"},
+        {"reason": "Changed"},
+        {"expected_balance": "99"},
+        {"preview_token": "0" * 64},
+    ):
+        result = client.post("/api/v1/reconciliation/commit", json={**request, **changes})
+        assert result.status_code == 409, result.text
+    assert client.get("/api/v1/accounts").json() == before
+    assert client.get("/api/v1/audit/transactions").json() == history
+    assert client.get("/api/v1/transactions").json() == []
