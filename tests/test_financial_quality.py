@@ -103,7 +103,7 @@ def test_new_endpoint_is_read_only_and_requires_authentication(client: TestClien
         },
     )
     assert movement.status_code == 201, movement.text
-    params = {"year": 2026, "month": 11, "as_of": "2026-11-22"}
+    params: dict[str, str | int] = {"year": 2026, "month": 11, "as_of": "2026-11-22"}
     before_accounts = client.get("/api/v1/accounts").json()
     before_transactions = client.get("/api/v1/transactions").json()
     before_audit = client.get("/api/v1/audit/transactions").json()
