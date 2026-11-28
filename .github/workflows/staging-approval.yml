@@ -1,0 +1,40 @@
+name: Isolated staging approval
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  staging:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pet
+          POSTGRES_PASSWORD: local_dev_only
+          POSTGRES_DB: pet_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pet -d pet_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://pet:local_dev_only@localhost:5432/pet_test
+      API_TOKEN: staging-synthetic-api-token
+      MCP_PUBLIC_URL: https://localhost:8443
+      MCP_LOGIN_PASSWORD: staging-synthetic-owner-password-only
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -e '.[dev]'
+      - run: python -m playwright install --with-deps chromium
+      - run: |
+          alembic upgrade head
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout /tmp/staging.key -out /tmp/staging.crt
+          uvicorn app.main:app --host 127.0.0.1 --port 8443 --ssl-keyfile /tmp/staging.key --ssl-certfile /tmp/staging.crt > /tmp/staging.log 2>&1 &
+          for i in {1..30}; do
+            if curl -fsSk https://localhost:8443/health; then break; fi
+            sleep 1
+          done
+          curl -fsSk https://localhost:8443/health
+          python scripts/staging_approval_smoke.py

@@ -58,15 +58,19 @@ class MovementApproval:
         token = get_access_token()
         with self.oauth.engine.connect() as conn:
             record = self.oauth.load(conn, request_id, "movement_approved")
+        if token is None:
+            raise ValueError("Owner approval requires an authenticated MCP client")
+        if record is None:
+            with self.oauth.engine.connect() as conn:
+                pending = self.oauth.load(conn, request_id, "movement_pending")
+            if pending is not None and pending.get("client_id") == token.client_id:
+                raise ValueError("Owner approval is pending; finish both browser steps")
+            raise ValueError("Owner approval is unavailable or expired; request a new approval")
+        if record.get("client_id") != token.client_id:
+            raise ValueError("Owner approval is unavailable or expired; request a new approval")
         expected = payload(body)
-        if (
-            token is None
-            or record is None
-            or record.get("client_id") != token.client_id
-            or record.get("kind") != expected["kind"]
-            or record.get("body") != expected["body"]
-        ):
-            raise ValueError("Owner approval is missing, expired, or for a different operation")
+        if record.get("kind") != expected["kind"] or record.get("body") != expected["body"]:
+            raise ValueError("Owner approval does not match the operation; keep original body")
 
     def router(self) -> APIRouter:
         router = APIRouter(include_in_schema=False)

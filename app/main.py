@@ -73,7 +73,8 @@ def create_app(settings: Settings) -> FastAPI:
         with engine.begin() as connection:
             yield Ledger(connection, settings.user_id)
 
-    Service = Annotated[Ledger, Depends(ledger)]
+    # Finalize the transaction before sending a success response to the client.
+    Service = Annotated[Ledger, Depends(ledger, scope="function")]
 
     @api.exception_handler(IntegrityError)
     async def integrity_error(request: Any, exc: IntegrityError) -> JSONResponse:
