@@ -166,9 +166,14 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def list_accounts() -> dict[str, Any]:
-        """Consulte contas e saldos atuais. Use account_id retornado ao registrar gastos."""
-        return {"items": await rest("GET", "/accounts")}
+    async def list_accounts(include_hidden: bool = False) -> dict[str, Any]:
+        """Consulte contas visíveis; inclua reservas ocultas apenas a pedido explícito."""
+        rows = await rest("GET", "/accounts")
+        return {
+            "items": rows
+            if include_hidden
+            else [row for row in rows if row.get("include_in_summary") is True]
+        }
 
     @server.tool(annotations=write, meta=meta)
     async def create_account(body: AccountCreate) -> dict[str, Any]:
@@ -233,6 +238,11 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         rows = await rest(
             "GET", "/transactions", params={"type": kind, "limit": limit, "offset": offset}
         )
+        return await filter_visible_movements(rows, include_hidden)
+
+    async def filter_visible_movements(
+        rows: list[dict[str, Any]], include_hidden: bool
+    ) -> dict[str, Any]:
         if include_hidden:
             return {"items": rows}
         accounts = await rest("GET", "/accounts")
@@ -309,6 +319,7 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         limit: int = 100,
         offset: int = 0,
         archive_mode: str = "active",
+        include_hidden: bool = False,
     ) -> dict[str, Any]:
         """Localize lançamentos por período, descrição ou status, com paginação.
 
@@ -326,7 +337,8 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
             offset=offset,
             archive_mode=archive_mode,
         )
-        return {"items": await rest("GET", "/transactions", params=params)}
+        rows = await rest("GET", "/transactions", params=params)
+        return await filter_visible_movements(rows, include_hidden)
 
     @server.tool(annotations=read, meta=meta)
     async def financial_audit_snapshot() -> dict[str, Any]:
