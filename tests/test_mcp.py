@@ -1190,9 +1190,7 @@ def test_multiple_reconciliation_approvals_survive_oauth_refresh(
     headers = {"Authorization": "Bearer test-token"}
 
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        response = rpc(
-            mcp_client, token, "tools/call", {"name": name, "arguments": arguments}
-        )
+        response = rpc(mcp_client, token, "tools/call", {"name": name, "arguments": arguments})
         assert response.status_code == 200, response.text
         result: dict[str, Any] = response.json()["result"]
         return result
@@ -1245,17 +1243,11 @@ def test_multiple_reconciliation_approvals_survive_oauth_refresh(
     try:
         with engine.begin() as connection:
             connection.execute(
-                text(
-                    "UPDATE oauth_records SET expires_at=now()-interval '1 second' "
-                    "WHERE id=:id"
-                ),
+                text("UPDATE oauth_records SET expires_at=now()-interval '1 second' WHERE id=:id"),
                 {"id": digest(token)},
             )
             connection.execute(
-                text(
-                    "UPDATE oauth_records SET expires_at=now()-interval '1 second' "
-                    "WHERE id=:id"
-                ),
+                text("UPDATE oauth_records SET expires_at=now()-interval '1 second' WHERE id=:id"),
                 {"id": digest(requests[2][1])},
             )
     finally:
