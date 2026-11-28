@@ -1066,3 +1066,64 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
         assert call(name, {})["structuredContent"]["items"] == []
         explicit = call(name, {"include_hidden": True})
         assert len(explicit["structuredContent"]["items"]) == 1
+
+
+def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) -> None:
+    identity, code = grant(mcp_client)
+    token = exchange(mcp_client, identity, code).json()["access_token"]
+    headers = {"Authorization": "Bearer test-token"}
+    accounts = []
+    for hidden in (False, True):
+        response = mcp_client.post(
+            "/api/v1/accounts",
+            headers=headers,
+            json={
+                "name": "Private reserve" if hidden else "Visible account",
+                "opening_balance": "100",
+                "include_in_summary": not hidden,
+            },
+        )
+        assert response.status_code == 201, response.text
+        account = response.json()["id"]
+        accounts.append(account)
+        response = mcp_client.post(
+            "/api/v1/transactions",
+            headers=headers,
+            json={
+                "account_id": account,
+                "type": "EXPENSE",
+                "status": "POSTED",
+                "description": "Private expense" if hidden else "Visible expense",
+                "transaction_date": "2025-01-01",
+                "amount": "10",
+                "idempotency_key": f"privacy-{hidden}",
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    before_accounts = mcp_client.get("/api/v1/accounts", headers=headers).json()
+    before_transactions = mcp_client.get("/api/v1/transactions", headers=headers).json()
+    before_audit = mcp_client.get("/api/v1/audit/transactions", headers=headers).json()
+    for name in ("list_accounts", "list_transactions"):
+        for arguments in ({}, {"include_hidden": False}, {"include_hidden": True}):
+            result = rpc(
+                mcp_client,
+                token,
+                "tools/call",
+                {"name": name, "arguments": arguments},
+            ).json()["result"]
+            assert not result.get("isError"), result
+            rows = result["structuredContent"]["items"]
+            ids = {row.get("account_id", row.get("id")) for row in rows}
+            assert accounts[0] in ids
+            assert (accounts[1] in ids) == arguments.get("include_hidden", False)
+        response = rpc(
+            mcp_client,
+            "invalid",
+            "tools/call",
+            {"name": name, "arguments": {"include_hidden": True}},
+        )
+        assert response.status_code == 401
+    assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before_accounts
+    assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before_transactions
+    assert mcp_client.get("/api/v1/audit/transactions", headers=headers).json() == before_audit
