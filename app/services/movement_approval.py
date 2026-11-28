@@ -70,7 +70,7 @@ class MovementApproval:
             raise ValueError("Owner approval is unavailable or expired; request a new approval")
         expected = payload(body)
         if record.get("kind") != expected["kind"] or record.get("body") != expected["body"]:
-            raise ValueError("Owner approval does not match the operation; preserve the original body")
+            raise ValueError("Owner approval does not match the operation; keep original body")
 
     def router(self) -> APIRouter:
         router = APIRouter(include_in_schema=False)
