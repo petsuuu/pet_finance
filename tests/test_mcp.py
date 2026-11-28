@@ -177,7 +177,7 @@ def test_mcp_get_queries_do_not_leak_internal_rest(
             "list_transactions",
             {"archive_mode": "archived", "limit": 7, "offset": 3},
             "/api/v1/transactions",
-            {"archive_mode": "archived", "limit": "7", "offset": "3"},
+            {"archive_mode": "archived", "limit": "7", "offset": "3", "include_hidden": "False"},
         ),
         (
             "monthly_dashboard",
@@ -836,11 +836,21 @@ def test_mcp_financial_snapshot_and_comparison_are_authenticated_and_read_only(
     before_transactions = mcp_client.get("/api/v1/transactions", headers=headers).json()
     before_history = mcp_client.get("/api/v1/audit/transactions", headers=headers).json()
 
+    assert (
+        rpc(
+            mcp_client,
+            token,
+            "tools/call",
+            {"name": "financial_audit_snapshot", "arguments": {}},
+        )
+        .json()["result"]
+        .get("isError")
+    )
     snapshot = rpc(
         mcp_client,
         token,
         "tools/call",
-        {"name": "financial_audit_snapshot", "arguments": {}},
+        {"name": "financial_audit_snapshot", "arguments": {"include_hidden": True}},
     ).json()["result"]
     assert not snapshot.get("isError"), snapshot
     baseline = snapshot["structuredContent"]
@@ -852,7 +862,10 @@ def test_mcp_financial_snapshot_and_comparison_are_authenticated_and_read_only(
         mcp_client,
         token,
         "tools/call",
-        {"name": "compare_financial_audit", "arguments": {"baseline": baseline}},
+        {
+            "name": "compare_financial_audit",
+            "arguments": {"baseline": baseline, "include_hidden": True},
+        },
     ).json()["result"]
     assert not compared.get("isError"), compared
     assert compared["structuredContent"]["status"] == "MATCH"
@@ -940,7 +953,13 @@ def test_mcp_financial_quality_is_authenticated_and_non_mutating(
         (
             "GET",
             "/api/v1/dashboard/financial-quality",
-            {"year": "2026", "month": "11", "as_of": "2026-11-22", "limit": "7"},
+            {
+                "year": "2026",
+                "month": "11",
+                "as_of": "2026-11-22",
+                "limit": "7",
+                "include_hidden": "False",
+            },
         )
     ]
     assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before_accounts
@@ -1021,6 +1040,42 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
         result: dict[str, Any] = response.json()["result"]
         return result
 
+    def approve(body: dict[str, Any]) -> str:
+        result = call("request_movement_approval", {"body": body})
+        assert not result.get("isError"), result
+        pending = result["structuredContent"]
+        approval_id: str = pending["approval_id"]
+        login = mcp_client.get(pending["approval_url"])
+        assert login.status_code == 200, login.text
+        detail = body.get("description") or body["reason"]
+        assert detail not in login.text
+        assert "no-store" in login.headers["cache-control"]
+        args = {"request_id": approval_id, "password": PASSWORD}
+        denied = mcp_client.post(
+            "/movement-approval/review", data=args, headers={"Origin": "https://example.com"}
+        )
+        assert denied.status_code == 403
+        denied = mcp_client.post(
+            "/movement-approval/review",
+            data={**args, "password": "wrong"},
+            headers={"Origin": ORIGIN},
+        )
+        assert denied.status_code == 401
+        review = mcp_client.post("/movement-approval/review", data=args, headers={"Origin": ORIGIN})
+        assert review.status_code == 200, review.text
+        assert PASSWORD not in review.text
+        assert detail in review.text
+        review_id = re.search(r'name="review_id" value="([^"]+)"', review.text)
+        assert review_id
+        assert call(next_tool, {"body": body, "confirmed": True, "approval_id": approval_id}).get(
+            "isError"
+        )
+        approved = mcp_client.post(
+            "/movement-approval", data={"review_id": review_id[1]}, headers={"Origin": ORIGIN}
+        )
+        assert approved.status_code == 200, approved.text
+        return approval_id
+
     body = {
         "account_id": accounts[0],
         "target_account_id": accounts[1],
@@ -1032,9 +1087,22 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
     before = mcp_client.get("/api/v1/accounts", headers=headers).json()
     assert call("create_transfer", {"body": body}).get("isError")
     assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before
-    first = call("create_transfer", {"body": body, "confirmed": True})
+    next_tool = "create_transfer"
+    assert call(next_tool, {"body": body, "confirmed": True}).get("isError")
+    approval_id = approve(body)
+    arguments = {"body": body, "confirmed": True, "approval_id": approval_id}
+    assert call(next_tool, {**arguments, "body": {**body, "amount": "21"}}).get("isError")
+    other_id, other_code = grant(mcp_client)
+    other_token = exchange(mcp_client, other_id, other_code).json()["access_token"]
+    assert (
+        rpc(mcp_client, other_token, "tools/call", {"name": next_tool, "arguments": arguments})
+        .json()["result"]
+        .get("isError")
+    )
+    assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before
+    first = call(next_tool, arguments)
     assert not first.get("isError"), first
-    replay = call("create_transfer", {"body": body, "confirmed": True})
+    replay = call(next_tool, arguments)
     assert replay["structuredContent"]["id"] == first["structuredContent"]["id"]
     observed = {
         "account_id": accounts[0],
@@ -1051,7 +1119,9 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
         "idempotency_key": "mcp-reconcile",
     }
     assert call("reconciliation_commit", {"body": commit}).get("isError")
-    result = call("reconciliation_commit", {"body": commit, "confirmed": True})
+    next_tool = "reconciliation_commit"
+    assert call(next_tool, {"body": commit, "confirmed": True}).get("isError")
+    result = call(next_tool, {"body": commit, "confirmed": True, "approval_id": approve(commit)})
     assert not result.get("isError"), result
     assert len(call("list_transfers", {})["structuredContent"]["items"]) == 1
     assert len(call("list_reconciliations", {})["structuredContent"]["items"]) == 1
@@ -1104,7 +1174,7 @@ def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) ->
     before_accounts = mcp_client.get("/api/v1/accounts", headers=headers).json()
     before_transactions = mcp_client.get("/api/v1/transactions", headers=headers).json()
     before_audit = mcp_client.get("/api/v1/audit/transactions", headers=headers).json()
-    for name in ("list_accounts", "list_transactions"):
+    for name in ("list_accounts", "list_transactions", "list_transaction_history"):
         for arguments in ({}, {"include_hidden": False}, {"include_hidden": True}):
             result = rpc(
                 mcp_client,
@@ -1114,7 +1184,10 @@ def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) ->
             ).json()["result"]
             assert not result.get("isError"), result
             rows = result["structuredContent"]["items"]
-            ids = {row.get("account_id", row.get("id")) for row in rows}
+            if name == "list_transaction_history":
+                ids = {row["after_data"]["account_id"] for row in rows}
+            else:
+                ids = {row.get("account_id", row.get("id")) for row in rows}
             assert accounts[0] in ids
             assert (accounts[1] in ids) == arguments.get("include_hidden", False)
         response = rpc(
@@ -1124,6 +1197,27 @@ def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) ->
             {"name": name, "arguments": {"include_hidden": True}},
         )
         assert response.status_code == 401
+    body = {"account_id": accounts[1], "observed_balance": "75", "reason": "Synthetic"}
+    for name, scoped_arguments in (
+        ("reconciliation_preview", {"body": body}),
+        ("data_quality_dashboard", {}),
+        ("financial_quality_dashboard", {"year": 2025, "month": 1}),
+    ):
+        for include_hidden in (False, True):
+            result = rpc(
+                mcp_client,
+                token,
+                "tools/call",
+                {"name": name, "arguments": {**scoped_arguments, "include_hidden": include_hidden}},
+            ).json()["result"]
+            if name == "reconciliation_preview":
+                assert bool(result.get("isError")) is not include_hidden
+            else:
+                assert not result.get("isError"), result
+                data = result["structuredContent"]
+                if name == "financial_quality_dashboard":
+                    data = data["quality"]
+                assert data["summary"]["accounts_checked"] == (2 if include_hidden else 1)
     assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before_accounts
     assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before_transactions
     assert mcp_client.get("/api/v1/audit/transactions", headers=headers).json() == before_audit

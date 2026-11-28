@@ -474,12 +474,19 @@ spending stays visible. No new forecasts, cancellations or financial mutations.
   A prévia não altera o saldo. Confira a diferença antes de confirmar.
 - POST /api/v1/reconciliation/commit: mesmos campos, expected_balance,
   preview_token e idempotency_key. Prévia divergente exige nova conferência.
-- MCP: create_transfer e reconciliation_commit exigem confirmed=true;
-  reconciliation_preview, list_transfers e list_reconciliations são leituras.
-  As listas omitem movimentações envolvendo contas ocultas por padrão;
-  include_hidden=true é reservado à consulta explicitamente solicitada.
-- O token de prévia verifica consistência, não autentica consentimento humano.
-  A confirmação MCP é declarada pelo cliente autenticado.
+- No MCP, use `request_movement_approval` com o corpo completo da operação.
+  Abra o link do Pet Finance, autentique-se com a senha de conexão e confira os
+  dados antes de clicar em **Aprovar lançamento**. Volte ao chat para concluir
+  pelo `create_transfer` ou `reconciliation_commit`, com o mesmo corpo,
+  `approval_id` e `confirmed=true`. A aprovação expira em dez minutos e fica
+  vinculada ao cliente OAuth, à operação e à chave de idempotência.
+- O token HMAC da prévia vincula a conciliação ao saldo registrado e aos dados
+  conferidos. A aprovação do titular ocorre no navegador. Chamadas REST diretas
+  usam a credencial administrativa separada e devem ser autorizadas pelo seu operador.
+- Listas, histórico, qualidade e prévia de conciliação no MCP protegem contas
+  ocultas por padrão. Solicite `include_hidden=true` para uma consulta explícita.
+  Snapshots, sua comparação e o histórico de rebases requerem esse opt-in
+  porque cobrem todo o livro financeiro.
 - A migração 0011 aceita ADJUSTMENT negativo. Downgrade é bloqueado se
   houver ajustes negativos; nunca apague lançamentos para forçar reversão.
 - Antes da publicação, faça backup, valide migração em cópia isolada e compare

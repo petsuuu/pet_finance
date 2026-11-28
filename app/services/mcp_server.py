@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
+from anyio import to_thread
 from fastapi import FastAPI
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
@@ -35,6 +36,7 @@ from app.schemas.plans import (
 )
 from app.services.budgets import BudgetGenerate, BudgetSet, SavingsTargetSet
 from app.services.finance_rebase import FinancialRebase
+from app.services.movement_approval import MovementApproval
 from app.services.oauth import OwnerOAuth
 from app.services.payments import PaymentInput
 from app.services.reconciliation import ReconciliationCommit, ReconciliationPreview
@@ -48,6 +50,7 @@ def _query_params(**values: object) -> dict[str, str]:
 
 def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
     oauth = OwnerOAuth(settings, engine)
+    approval = MovementApproval(oauth)
     host = urlsplit(oauth.issuer).netloc
     server = FastMCP(
         "Pet Finance",
@@ -191,42 +194,68 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         )
         return result
 
+    @server.tool(
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
+        meta=meta,
+    )
+    async def request_movement_approval(
+        body: TransferCreate | ReconciliationCommit,
+    ) -> dict[str, Any]:
+        """Gere um link de aprovação do titular para uma transferência ou conciliação.
+
+        Apresente o link ao usuário e aguarde a aprovação no site do Pet Finance.
+        A senha de conexão deve ser digitada somente no site. Nenhum lançamento é gravado
+        por esta ferramenta. Após aprovação, envie approval_id e o mesmo corpo na gravação.
+        """
+        return await to_thread.run_sync(approval.request, body)
+
     @server.tool(annotations=write, meta=meta)
-    async def create_transfer(body: TransferCreate, confirmed: bool = False) -> dict[str, Any]:
+    async def create_transfer(
+        body: TransferCreate, confirmed: bool = False, approval_id: str = ""
+    ) -> dict[str, Any]:
         """Registre transferência já realizada, não execute PIX ou operação bancária.
 
         Consulte contas e mostre origem, destino, valor e data antes de pedir confirmação.
-        Somente após autorização explícita use confirmed=true. Reuse a chave em retries.
+        Após approval_url ser aprovado no navegador, envie confirmed=true e approval_id.
+        Reuse a chave em retries.
         Contas excluídas do resumo só devem ser mencionadas em consulta explícita.
         """
         if not confirmed:
             raise ValueError("Explicit user confirmation required")
+        await to_thread.run_sync(approval.verify, approval_id, body)
         result: dict[str, Any] = await rest("POST", "/transfers", body.model_dump(mode="json"))
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def reconciliation_preview(body: ReconciliationPreview) -> dict[str, Any]:
+    async def reconciliation_preview(
+        body: ReconciliationPreview, include_hidden: bool = False
+    ) -> dict[str, Any]:
         """Compare saldo registrado com saldo bancário informado pelo usuário.
 
         Não altera dados. Não invente saldo bancário nem exponha reservas privadas
         em briefings. Mostre a diferença e peça confirmação antes de gravar.
         """
         result: dict[str, Any] = await rest(
-            "POST", "/reconciliation/preview", body.model_dump(mode="json")
+            "POST",
+            "/reconciliation/preview",
+            body.model_dump(mode="json"),
+            params={"include_hidden": include_hidden},
         )
         return result
 
     @server.tool(annotations=write, meta=meta)
     async def reconciliation_commit(
-        body: ReconciliationCommit, confirmed: bool = False
+        body: ReconciliationCommit, confirmed: bool = False, approval_id: str = ""
     ) -> dict[str, Any]:
         """Aplique exclusivamente a prévia confirmada pelo usuário.
 
-        Preserve token, saldo esperado e chave de idempotência. Se houver conflito,
+        Envie approval_id após aprovação no navegador. Preserve token, saldo esperado
+        e chave de idempotência. Se houver conflito,
         solicite nova prévia e confirmação. Não use para ocultar gastos ou receitas.
         """
         if not confirmed:
             raise ValueError("Explicit user confirmation required")
+        await to_thread.run_sync(approval.verify, approval_id, body)
         result: dict[str, Any] = await rest(
             "POST", "/reconciliation/commit", body.model_dump(mode="json")
         )
@@ -235,31 +264,17 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
     async def visible_movements(
         kind: str, limit: int, offset: int, include_hidden: bool
     ) -> dict[str, Any]:
-        rows = await rest(
-            "GET", "/transactions", params={"type": kind, "limit": limit, "offset": offset}
-        )
-        return await filter_visible_movements(rows, include_hidden)
-
-    async def filter_visible_movements(
-        rows: list[dict[str, Any]], include_hidden: bool
-    ) -> dict[str, Any]:
-        if include_hidden:
-            return {"items": rows}
-        accounts = await rest("GET", "/accounts")
-        visible = {
-            str(account.get("account_id", account.get("id")))
-            for account in accounts
-            if account.get("include_in_summary") is True
-        }
         return {
-            "items": [
-                row
-                for row in rows
-                if str(row["account_id"]) in visible
-                and (
-                    row.get("target_account_id") is None or str(row["target_account_id"]) in visible
-                )
-            ]
+            "items": await rest(
+                "GET",
+                "/transactions",
+                params={
+                    "type": kind,
+                    "limit": limit,
+                    "offset": offset,
+                    "include_hidden": include_hidden,
+                },
+            )
         }
 
     @server.tool(annotations=read, meta=meta)
@@ -296,8 +311,10 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def list_financial_rebases() -> dict[str, Any]:
+    async def list_financial_rebases(include_hidden: bool = False) -> dict[str, Any]:
         """Consulte lotes de migração concluídos para auditoria."""
+        if not include_hidden:
+            raise ValueError("Full rebase history requires explicit include_hidden=true")
         return {"items": await rest("GET", "/finance/rebases")}
 
     @server.tool(annotations=read, meta=meta)
@@ -336,34 +353,44 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
             limit=limit,
             offset=offset,
             archive_mode=archive_mode,
+            include_hidden=include_hidden,
         )
-        rows = await rest("GET", "/transactions", params=params)
-        return await filter_visible_movements(rows, include_hidden)
+        return {"items": await rest("GET", "/transactions", params=params)}
 
     @server.tool(annotations=read, meta=meta)
-    async def financial_audit_snapshot() -> dict[str, Any]:
+    async def financial_audit_snapshot(include_hidden: bool = False) -> dict[str, Any]:
         """Capture todas as contas, saldos, lançamentos e histórico em uma transação.
 
         Retorna contagens e assinaturas SHA-256, sem transferir milhares de
         lançamentos. Guarde o resultado antes de um deploy autorizado.
+        Use include_hidden=true apenas se solicitado para auditoria integral.
         """
+        if not include_hidden:
+            raise ValueError("A complete audit requires explicit include_hidden=true")
         result: dict[str, Any] = await rest("GET", "/audit/financial-snapshot")
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def compare_financial_audit(baseline: dict[str, Any]) -> dict[str, Any]:
+    async def compare_financial_audit(
+        baseline: dict[str, Any], include_hidden: bool = False
+    ) -> dict[str, Any]:
         """Compare um snapshot confiável pré-deploy com os dados atuais.
 
         Qualquer divergência exige revisão, inclusive mudanças legítimas
         durante o deploy. A comparação nunca altera dados financeiros.
+        Use include_hidden=true apenas se autorizado para auditoria integral.
         """
+        if not include_hidden:
+            raise ValueError("A complete audit requires explicit include_hidden=true")
         result: dict[str, Any] = await rest(
             "POST", "/audit/financial-snapshot/compare", {"baseline": baseline}
         )
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def data_quality_dashboard(limit: int = 100) -> dict[str, Any]:
+    async def data_quality_dashboard(
+        limit: int = 100, include_hidden: bool = False
+    ) -> dict[str, Any]:
         """Consulte alertas de integridade financeira, sem alterar nenhum registro.
 
         Retorna estado geral OK, REVIEW ou CRITICAL, diferenças de saldo por conta,
@@ -375,7 +402,9 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         result: dict[str, Any] = await rest(
-            "GET", "/dashboard/data-quality", params={"limit": limit}
+            "GET",
+            "/dashboard/data-quality",
+            params={"limit": limit, "include_hidden": include_hidden},
         )
         return result
 
@@ -385,6 +414,7 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         month: int,
         as_of: date | None = None,
         limit: int = 100,
+        include_hidden: bool = False,
     ) -> dict[str, Any]:
         """Consulte integridade e riscos financeiros sem modificar registros.
 
@@ -402,7 +432,9 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         result: dict[str, Any] = await rest(
             "GET",
             "/dashboard/financial-quality",
-            params=_query_params(year=year, month=month, as_of=as_of, limit=limit),
+            params=_query_params(
+                year=year, month=month, as_of=as_of, limit=limit, include_hidden=include_hidden
+            ),
         )
         return result
 
@@ -526,11 +558,12 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         return result
 
     @server.tool(annotations=read, meta=meta)
-    async def list_recurring_and_installments() -> dict[str, Any]:
+    async def list_recurring_and_installments(include_hidden: bool = False) -> dict[str, Any]:
         """Consulte regras e planos. Parcelas migradas do CloFin estão também em transactions."""
+        params = {"include_hidden": include_hidden}
         return {
-            "recurrences": await rest("GET", "/recurrences"),
-            "installments": await rest("GET", "/installments"),
+            "recurrences": await rest("GET", "/recurrences", params=params),
+            "installments": await rest("GET", "/installments", params=params),
         }
 
     @server.tool(annotations=write, meta=meta)
@@ -662,13 +695,14 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
         until: date | None = None,
         limit: int = 100,
         offset: int = 0,
+        include_hidden: bool = False,
     ) -> dict[str, Any]:
         """Consulte histórico antes/depois, paginado, sem alterar dados.
 
         Datas filtram alterações no horário de São Paulo, não vencimentos.
         Importações antigas podem não ter o histórico anterior completo.
         """
-        params = {"limit": str(limit), "offset": str(offset)}
+        params = _query_params(limit=limit, offset=offset, include_hidden=include_hidden)
         for key, value in {"identity": identity, "since": since, "until": until}.items():
             if value is not None:
                 params[key] = str(value)
@@ -726,6 +760,7 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
 
     app = server.streamable_http_app()
     api.include_router(oauth.router())
+    api.include_router(approval.router())
     api.mount("/", app)
 
     @asynccontextmanager

@@ -14,9 +14,11 @@ from app.services.integrity_audit import inspect_integrity
 from app.services.ledger import Ledger
 
 
-def data_quality_dashboard(service: Ledger, *, limit: int = 100) -> dict[str, Any]:
+def data_quality_dashboard(
+    service: Ledger, *, limit: int = 100, include_hidden: bool = True
+) -> dict[str, Any]:
     """Summarize findings without editing transactions, balances or recurrence rules."""
-    audit = inspect_integrity(service, limit=limit)
+    audit = inspect_integrity(service, limit=limit, include_hidden=include_hidden)
     summary = audit["summary"]
     balance_count = summary["balance_mismatches"]
     duplicate_count = summary["potential_duplicate_groups"]
@@ -145,8 +147,9 @@ def data_quality_router(dependency: Any) -> APIRouter:
     def dashboard(
         service: Service,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        include_hidden: bool = True,
     ) -> dict[str, Any]:
-        return data_quality_dashboard(service, limit=limit)
+        return data_quality_dashboard(service, limit=limit, include_hidden=include_hidden)
 
     @router.get("/dashboard/financial-quality")
     def financial_quality(
@@ -155,11 +158,12 @@ def data_quality_router(dependency: Any) -> APIRouter:
         month: Annotated[int, Query(ge=1, le=12)],
         as_of: date | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
+        include_hidden: bool = True,
     ) -> dict[str, Any]:
         today = as_of or datetime.now(ZoneInfo("America/Sao_Paulo")).date()
         if as_of is None and (year, month) < (today.year, today.month):
             today = date(year, month, monthrange(year, month)[1])
-        quality = data_quality_dashboard(service, limit=limit)
+        quality = data_quality_dashboard(service, limit=limit, include_hidden=include_hidden)
         monthly = monthly_dashboard(service, year, month, today, Decimal("0"))
         return financial_quality_signals(quality, monthly)
 

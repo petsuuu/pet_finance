@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings
@@ -48,6 +48,7 @@ from app.services.reconciliation import (
 )
 from app.services.recurrences import lock
 from app.services.schedules import schedules_router
+from app.services.scoping import visible_account_ids
 from app.services.spending import spending_router
 from app.services.transfers import TransferCreate, transfer
 
@@ -138,12 +139,14 @@ def create_app(settings: Settings) -> FastAPI:
         return result
 
     @api.post("/api/v1/reconciliation/preview")
-    def preview_reconciliation(body: ReconciliationPreview, service: Service) -> dict[str, Any]:
-        return reconcile_preview(service, body)
+    def preview_reconciliation(
+        body: ReconciliationPreview, service: Service, include_hidden: bool = True
+    ) -> dict[str, Any]:
+        return reconcile_preview(service, body, settings.api_token, include_hidden=include_hidden)
 
     @api.post("/api/v1/reconciliation/commit", status_code=201)
     def commit_reconciliation(body: ReconciliationCommit, service: Service) -> dict[str, Any]:
-        return reconcile_commit(service, body)
+        return reconcile_commit(service, body, settings.api_token)
 
     @api.post("/api/v1/transfers", status_code=201)
     def create_transfer(body: TransferCreate, service: Service) -> dict[str, Any]:
@@ -163,9 +166,16 @@ def create_app(settings: Settings) -> FastAPI:
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
         archive_mode: Literal["active", "archived", "all"] = "active",
+        include_hidden: bool = True,
     ) -> list[dict[str, Any]]:
         table = service.table("transactions")
         query = select(table).where(table.c.user_id == settings.user_id)
+        if not include_hidden:
+            visible = visible_account_ids(service)
+            query = query.where(
+                table.c.account_id.in_(visible),
+                or_(table.c.target_account_id.is_(None), table.c.target_account_id.in_(visible)),
+            )
         if archive_mode == "active":
             query = query.where(table.c.archived_at.is_(None))
         elif archive_mode == "archived":

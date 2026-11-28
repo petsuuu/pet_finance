@@ -23,19 +23,12 @@ from app.services.preventive_audit import (
 ZERO = Decimal("0")
 
 
-def inspect_integrity(service: Ledger, *, limit: int = 100) -> dict[str, Any]:
+def inspect_integrity(
+    service: Ledger, *, limit: int = 100, include_hidden: bool = True
+) -> dict[str, Any]:
     accounts_table = service.table("accounts")
     transactions_table = service.table("transactions")
     rules_table = service.table("recurring_transactions")
-    account_rows = [
-        dict(row)
-        for row in service.connection.execute(
-            select(accounts_table).where(
-                accounts_table.c.user_id == service.user_id,
-                accounts_table.c.active.is_(True),
-            )
-        ).mappings()
-    ]
     all_accounts = [
         dict(row)
         for row in service.connection.execute(
@@ -82,6 +75,10 @@ def inspect_integrity(service: Ledger, *, limit: int = 100) -> dict[str, Any]:
             )
         ).mappings()
     }
+    excluded = {
+        row["id"] for row in all_accounts if not include_hidden and not row["include_in_summary"]
+    }
+    account_rows = [row for row in all_accounts if row["active"] and row["id"] not in excluded]
     expected = {row["id"]: Decimal(row["opening_balance"]) for row in account_rows}
     account_map = {row["id"]: row for row in account_rows}
 
@@ -127,6 +124,16 @@ def inspect_integrity(service: Ledger, *, limit: int = 100) -> dict[str, Any]:
                 "matches": difference == ZERO,
             }
         )
+
+    if excluded:
+        hidden_rules = {key for key, row in rules.items() if row["account_id"] in excluded}
+        transactions = [
+            row
+            for row in transactions
+            if row["account_id"] not in excluded
+            and row["target_account_id"] not in excluded
+            and row["recurrence_id"] not in hidden_rules
+        ]
 
     # Identical purchases are only candidates: separate real purchases can match.
     buckets: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)

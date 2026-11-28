@@ -10,7 +10,10 @@ ferramenta autenticada e somente leitura `plugin_info`.
 - Conciliação com prévia, confirmação, ajustes assinados e auditoria.
 - Migração 0011 habilita ajustes negativos sem alterar receitas ou despesas.
 - Histórico MCP exclui contas ocultas por padrão; consultas explícitas podem incluí-las.
-- A confirmação MCP é uma declaração do cliente, não prova independente de autorização humana.
+- Transferências e conciliações MCP exigem aprovação do titular em página autenticada,
+  vinculada ao cliente OAuth e ao conteúdo da operação. Prévia de conciliação protegida por HMAC.
+- Listagens e histórico MCP aplicam a privacidade antes da paginação. Os diagnósticos
+  omitem contas ocultas por padrão e a auditoria integral exige opt-in explícito.
 - Downgrade com ajustes negativos é bloqueado; não apagar histórico para revertê-lo.
 - Sem merge ou deploy autorizado. CI anterior: 228 testes aprovados no commit eb30cfd.
 

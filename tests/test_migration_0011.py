@@ -74,11 +74,31 @@ def seed_ledger(conn: Connection) -> None:
         FROM transactions WHERE description = 'Transfer'""")
     )
 
+    conn.execute(
+        text("""INSERT INTO idempotency_requests (user_id, key, payload_hash, transaction_id)
+        SELECT user_id, 'migration-transfer', repeat('a', 64), id
+        FROM transactions WHERE description = 'Transfer'""")
+    )
+    conn.execute(
+        text("""INSERT INTO financial_rebases
+        (user_id, batch_key, payload_hash, as_of_date, archived_at, result)
+        SELECT id, 'synthetic-history', repeat('b', 64), DATE '2025-01-01',
+               TIMESTAMPTZ '2025-01-08T10:00:00Z', '{"archived": 1}'::jsonb
+        FROM app_users""")
+    )
+
 
 def snapshot(conn: Connection) -> dict[str, list[Any]]:
     return {
         table: [tuple(row) for row in conn.execute(text(f"SELECT * FROM {table} ORDER BY 1"))]
-        for table in ("accounts", "transactions", "audit_log", "account_balances")
+        for table in (
+            "accounts",
+            "transactions",
+            "audit_log",
+            "account_balances",
+            "idempotency_requests",
+            "financial_rebases",
+        )
     }
 
 
@@ -149,6 +169,13 @@ def test_incompatible_downgrade_is_atomic_and_keeps_signed_history(
 
     with engine.begin() as conn:
         insert_movement(conn, "ADJUSTMENT", Decimal("-12.50"))
+        conn.execute(
+            text("""INSERT INTO audit_log
+            (user_id, entity_type, entity_id, action, actor, after_data)
+            SELECT user_id, 'transactions', id, 'RECONCILE', 'synthetic',
+                   jsonb_build_object('amount', amount)
+            FROM transactions WHERE description = 'Migration probe'""")
+        )
         assert balances(conn) == [
             ("Carteira", Decimal("0.00")),
             ("Synthetic cash", Decimal("87.50")),
