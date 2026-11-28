@@ -1181,6 +1181,121 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
         assert len(explicit["structuredContent"]["items"]) == 1
 
 
+def test_multiple_reconciliation_approvals_survive_oauth_refresh(
+    mcp_client: TestClient,
+) -> None:
+    identity, code = grant(mcp_client)
+    issued = exchange(mcp_client, identity, code).json()
+    token = issued["access_token"]
+    headers = {"Authorization": "Bearer test-token"}
+
+    def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        response = rpc(
+            mcp_client, token, "tools/call", {"name": name, "arguments": arguments}
+        )
+        assert response.status_code == 200, response.text
+        result: dict[str, Any] = response.json()["result"]
+        return result
+
+    requests: list[tuple[dict[str, Any], str]] = []
+    for index in range(3):
+        account = mcp_client.post(
+            "/api/v1/accounts",
+            headers=headers,
+            json={"name": f"Synthetic {index}", "opening_balance": "100"},
+        )
+        assert account.status_code == 201, account.text
+        observed = {
+            "account_id": account.json()["id"],
+            "observed_balance": str(70 + index),
+            "reason": "Synthetic reconciliation",
+        }
+        preview = call("reconciliation_preview", {"body": observed})
+        assert not preview.get("isError"), preview
+        body = {
+            **observed,
+            "expected_balance": "100",
+            "preview_token": preview["structuredContent"]["preview_token"],
+            "idempotency_key": f"synthetic-reconcile-{index}",
+        }
+        pending = call("request_movement_approval", {"body": body})
+        assert not pending.get("isError"), pending
+        requests.append((body, pending["structuredContent"]["approval_id"]))
+
+    before = mcp_client.get("/api/v1/transactions", headers=headers).json()
+    for body, approval_id in reversed(requests):
+        review = mcp_client.post(
+            "/movement-approval/review",
+            data={"request_id": approval_id, "password": PASSWORD},
+            headers={"Origin": ORIGIN},
+        )
+        assert review.status_code == 200, review.text
+        review_id = re.search(r'name="review_id" value="([^"]+)"', review.text)
+        assert review_id
+        approved = mcp_client.post(
+            "/movement-approval",
+            data={"review_id": review_id[1]},
+            headers={"Origin": ORIGIN},
+        )
+        assert approved.status_code == 200, approved.text
+        assert "Lançamento aprovado" in approved.text
+
+    assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before
+    engine = build_engine(config().database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE oauth_records SET expires_at=now()-interval '1 second' "
+                    "WHERE id=:id"
+                ),
+                {"id": digest(token)},
+            )
+            connection.execute(
+                text(
+                    "UPDATE oauth_records SET expires_at=now()-interval '1 second' "
+                    "WHERE id=:id"
+                ),
+                {"id": digest(requests[2][1])},
+            )
+    finally:
+        engine.dispose()
+    assert rpc(mcp_client, token, "tools/list", {}).status_code == 401
+    renewed = mcp_client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "client_id": identity,
+            "refresh_token": issued["refresh_token"],
+        },
+    )
+    assert renewed.status_code == 200, renewed.text
+    token = renewed.json()["access_token"]
+
+    expired_body, expired_id = requests[2]
+    expired = call(
+        "reconciliation_commit",
+        {"body": expired_body, "confirmed": True, "approval_id": expired_id},
+    )
+    assert expired.get("isError")
+    assert "unavailable or expired" in str(expired["content"])
+    assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before
+
+    for body, approval_id in requests[:2]:
+        arguments = {"body": body, "confirmed": True, "approval_id": approval_id}
+        result = call("reconciliation_commit", arguments)
+        assert not result.get("isError"), result
+        replay = call("reconciliation_commit", arguments)
+        assert replay["structuredContent"]["id"] == result["structuredContent"]["id"]
+
+    balances = call("list_accounts", {})["structuredContent"]["items"]
+    by_id = {item["account_id"]: item["current_balance"] for item in balances}
+    for index, (body, _) in enumerate(requests):
+        assert float(by_id[body["account_id"]]) == (70 + index if index < 2 else 100)
+    history = call("list_reconciliations", {})["structuredContent"]["items"]
+    assert len(history) == 2
+
+
 def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) -> None:
     identity, code = grant(mcp_client)
     token = exchange(mcp_client, identity, code).json()["access_token"]
