@@ -35,21 +35,28 @@ def preview(service: Ledger, body: ReconciliationPreview) -> dict[str, Any]:
     if not account["active"] or account["type"] == "CREDIT_CARD":
         raise HTTPException(422, "Unsupported or inactive account")
     balances = service.table("account_balances")
-    recorded = Decimal(service.connection.execute(
-        select(balances.c.current_balance).where(
-            balances.c.user_id == service.user_id,
-            balances.c.account_id == body.account_id,
-        )
-    ).scalar_one())
+    recorded = Decimal(
+        service.connection.execute(
+            select(balances.c.current_balance).where(
+                balances.c.user_id == service.user_id,
+                balances.c.account_id == body.account_id,
+            )
+        ).scalar_one()
+    )
     difference = body.observed_balance - recorded
-    token = hashlib.sha256(json.dumps({
-        "user": str(service.user_id),
-        "account": str(body.account_id),
-        "recorded": str(recorded.quantize(Decimal("0.01"))),
-        "observed": str(body.observed_balance.quantize(Decimal("0.01"))),
-        "reason": body.reason,
-        "cutoff": str(account.get("opening_balance_date")),
-    }, sort_keys=True).encode()).hexdigest()
+    token = hashlib.sha256(
+        json.dumps(
+            {
+                "user": str(service.user_id),
+                "account": str(body.account_id),
+                "recorded": str(recorded.quantize(Decimal("0.01"))),
+                "observed": str(body.observed_balance.quantize(Decimal("0.01"))),
+                "reason": body.reason,
+                "cutoff": str(account.get("opening_balance_date")),
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
     return {
         "account_id": body.account_id,
         "recorded_balance": recorded,
@@ -62,16 +69,18 @@ def preview(service: Ledger, body: ReconciliationPreview) -> dict[str, Any]:
 
 def commit(service: Ledger, body: ReconciliationCommit) -> dict[str, Any]:
     lock(service)
-    digest = hashlib.sha256(
-        ("reconciliation:v1:" + body.model_dump_json()).encode()
-    ).hexdigest()
+    digest = hashlib.sha256(("reconciliation:v1:" + body.model_dump_json()).encode()).hexdigest()
     requests = service.table("idempotency_requests")
-    prior = service.connection.execute(
-        select(requests).where(
-            requests.c.user_id == service.user_id,
-            requests.c.key == body.idempotency_key,
+    prior = (
+        service.connection.execute(
+            select(requests).where(
+                requests.c.user_id == service.user_id,
+                requests.c.key == body.idempotency_key,
+            )
         )
-    ).mappings().first()
+        .mappings()
+        .first()
+    )
     if prior:
         if prior["payload_hash"] != digest:
             raise HTTPException(409, "Idempotency key already used with another payload")
@@ -90,26 +99,37 @@ def commit(service: Ledger, body: ReconciliationCommit) -> dict[str, Any]:
     cutoff = account.get("opening_balance_date")
     if cutoff and today < cutoff:
         raise HTTPException(409, "Adjustment precedes opening balance cutoff")
-    result = service.create("transactions", {
-        "account_id": body.account_id,
-        "type": "ADJUSTMENT",
-        "status": "POSTED",
-        "description": "Balance reconciliation",
-        "amount": difference,
-        "transaction_date": today,
-        "source": "CHATGPT",
-        "notes": body.reason,
-        "currency_code": account["currency_code"],
-    })
-    service.audit("transactions", result["id"], "RECONCILE", {
-        "balance": body.expected_balance,
-    }, {"balance": body.observed_balance, "reason": body.reason})
-    service.connection.execute(insert(requests).values(
-        user_id=service.user_id,
-        key=body.idempotency_key,
-        payload_hash=digest,
-        transaction_id=result["id"],
-    ))
+    result = service.create(
+        "transactions",
+        {
+            "account_id": body.account_id,
+            "type": "ADJUSTMENT",
+            "status": "POSTED",
+            "description": "Balance reconciliation",
+            "amount": difference,
+            "transaction_date": today,
+            "source": "CHATGPT",
+            "notes": body.reason,
+            "currency_code": account["currency_code"],
+        },
+    )
+    service.audit(
+        "transactions",
+        result["id"],
+        "RECONCILE",
+        {
+            "balance": body.expected_balance,
+        },
+        {"balance": body.observed_balance, "reason": body.reason},
+    )
+    service.connection.execute(
+        insert(requests).values(
+            user_id=service.user_id,
+            key=body.idempotency_key,
+            payload_hash=digest,
+            transaction_id=result["id"],
+        )
+    )
     if preview(service, body)["recorded_balance"] != body.observed_balance:
         raise HTTPException(409, "Post-adjustment balance verification failed")
     return result
