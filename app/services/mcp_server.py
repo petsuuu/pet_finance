@@ -247,8 +247,7 @@ def install_mcp(api: FastAPI, settings: Settings, engine: Engine) -> None:
                 for row in rows
                 if str(row["account_id"]) in visible
                 and (
-                    row.get("target_account_id") is None
-                    or str(row["target_account_id"]) in visible
+                    row.get("target_account_id") is None or str(row["target_account_id"]) in visible
                 )
             ]
         }
