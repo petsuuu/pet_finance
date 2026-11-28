@@ -1055,3 +1055,14 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
     assert not result.get("isError"), result
     assert len(call("list_transfers", {})["structuredContent"]["items"]) == 1
     assert len(call("list_reconciliations", {})["structuredContent"]["items"]) == 1
+
+    hidden = mcp_client.patch(
+        f"/api/v1/accounts/{accounts[0]}",
+        headers=headers,
+        json={"include_in_summary": False},
+    )
+    assert hidden.status_code == 200, hidden.text
+    for name in ("list_transfers", "list_reconciliations"):
+        assert call(name, {})["structuredContent"]["items"] == []
+        explicit = call(name, {"include_hidden": True})
+        assert len(explicit["structuredContent"]["items"]) == 1
