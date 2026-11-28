@@ -27,16 +27,18 @@ class TransferCreate(Input):
 
 def transfer(service: Ledger, body: TransferCreate) -> dict[str, Any]:
     lock(service)
-    digest = hashlib.sha256(
-        ("transfer:v1:" + body.model_dump_json()).encode()
-    ).hexdigest()
+    digest = hashlib.sha256(("transfer:v1:" + body.model_dump_json()).encode()).hexdigest()
     requests = service.table("idempotency_requests")
-    prior = service.connection.execute(
-        select(requests).where(
-            requests.c.user_id == service.user_id,
-            requests.c.key == body.idempotency_key,
+    prior = (
+        service.connection.execute(
+            select(requests).where(
+                requests.c.user_id == service.user_id,
+                requests.c.key == body.idempotency_key,
+            )
         )
-    ).mappings().first()
+        .mappings()
+        .first()
+    )
     if prior:
         if prior["payload_hash"] != digest:
             raise HTTPException(409, "Idempotency key already used with another payload")
