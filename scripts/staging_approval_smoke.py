@@ -4,6 +4,7 @@ import base64
 import hashlib
 import os
 import re
+from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -80,6 +81,11 @@ def main() -> None:
             result.raise_for_status()
             return result.json()["result"]
 
+        initial = call("list_accounts", {})["structuredContent"]["items"]
+        initial_balances = {
+            item["account_id"]: Decimal(str(item["current_balance"])) for item in initial
+        }
+        initial_history = call("list_reconciliations", {})["structuredContent"]["items"]
         operations = []
         for index in range(3):
             account = client.post(
@@ -148,9 +154,15 @@ def main() -> None:
             replay = call("reconciliation_commit", arguments)
             assert replay["structuredContent"]["id"] == result["structuredContent"]["id"]
         balances = call("list_accounts", {})["structuredContent"]["items"]
-        assert sorted(float(item["current_balance"]) for item in balances) == [90, 91, 92]
+        expected = dict(initial_balances)
+        for body, _ in operations:
+            expected[body["account_id"]] = Decimal(body["observed_balance"])
+        actual = {
+            item["account_id"]: Decimal(str(item["current_balance"])) for item in balances
+        }
+        assert actual == expected, f"Synthetic balances: expected {expected}, got {actual}"
         history = call("list_reconciliations", {})["structuredContent"]["items"]
-        assert len(history) == 3
+        assert len(history) == len(initial_history) + 3
         print("STAGING PASS: 3 browser approvals, OAuth refresh, 3 adjustments, no duplicates")
 
 
