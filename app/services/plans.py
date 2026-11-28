@@ -4,7 +4,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.schemas.plans import (
     InstallmentCreate,
@@ -19,6 +19,7 @@ from app.services.installments import setup_installment
 from app.services.ledger import Ledger
 from app.services.occurrences import next_occurrence
 from app.services.recurrences import cancel_recurrence, generate_recurrence, lock, setup_recurrence
+from app.services.scoping import visible_account_ids
 
 
 def next_monthly(start: date, day: int) -> date:
@@ -33,11 +34,20 @@ def next_monthly(start: date, day: int) -> date:
 def plans_router(dependency: Any) -> APIRouter:
     router = APIRouter(prefix="/api/v1")
 
-    def listing(service: Ledger, name: str, limit: int, offset: int) -> list[dict[str, Any]]:
+    def listing(
+        service: Ledger, name: str, limit: int, offset: int, include_hidden: bool
+    ) -> list[dict[str, Any]]:
         table = service.table(name)
         query = select(table).where(
             table.c.user_id == service.user_id, table.c.archived_at.is_(None)
         )
+        if not include_hidden:
+            query = query.where(
+                or_(
+                    table.c.account_id.is_(None),
+                    table.c.account_id.in_(visible_account_ids(service)),
+                )
+            )
         return [
             dict(row)
             for row in service.connection.execute(
@@ -50,8 +60,9 @@ def plans_router(dependency: Any) -> APIRouter:
         service: Ledger = Depends(dependency),
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
+        include_hidden: bool = True,
     ) -> list[dict[str, Any]]:
-        return listing(service, "recurring_transactions", limit, offset)
+        return listing(service, "recurring_transactions", limit, offset, include_hidden)
 
     @router.post("/recurrences", status_code=201)
     def create_recurrence(
@@ -107,8 +118,9 @@ def plans_router(dependency: Any) -> APIRouter:
         service: Ledger = Depends(dependency),
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
+        include_hidden: bool = True,
     ) -> list[dict[str, Any]]:
-        return listing(service, "installment_plans", limit, offset)
+        return listing(service, "installment_plans", limit, offset, include_hidden)
 
     @router.post("/installments", status_code=201)
     def create_installment(

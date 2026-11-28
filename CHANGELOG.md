@@ -4,6 +4,19 @@ O pacote de aplicação `pet-finance` define a versão oficial do conector MCP e
 `pyproject.toml`. O servidor publica a mesma versão no handshake MCP e na
 ferramenta autenticada e somente leitura `plugin_info`.
 
+## [0.5.0] - Candidata a revisão (28/11/2026)
+
+- Transferências internas atômicas, com idempotência e validação de contas.
+- Conciliação com prévia, confirmação, ajustes assinados e auditoria.
+- Migração 0011 habilita ajustes negativos sem alterar receitas ou despesas.
+- Histórico MCP exclui contas ocultas por padrão; consultas explícitas podem incluí-las.
+- Transferências e conciliações MCP exigem aprovação do titular em página autenticada,
+  vinculada ao cliente OAuth e ao conteúdo da operação. Prévia de conciliação protegida por HMAC.
+- Listagens e histórico MCP aplicam a privacidade antes da paginação. Os diagnósticos
+  omitem contas ocultas por padrão e a auditoria integral exige opt-in explícito.
+- Downgrade com ajustes negativos é bloqueado; não apagar histórico para revertê-lo.
+- Sem merge ou deploy autorizado. CI anterior: 228 testes aprovados no commit eb30cfd.
+
 ## [0.4.0] - Em revisão (PR #52, 22/11/2026)
 
 ### Adicionado

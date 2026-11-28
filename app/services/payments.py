@@ -10,11 +10,12 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, cast, func, or_, select
 
 from app.schemas.inputs import Input, Money
 from app.services.ledger import Ledger
 from app.services.recurrences import lock
+from app.services.scoping import visible_account_ids
 
 
 class PaymentInput(Input):
@@ -140,6 +141,7 @@ def payment_router(dependency: Any) -> APIRouter:
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
         service: Ledger = Depends(dependency),
+        include_hidden: bool = True,
     ) -> dict[str, Any]:
         if since and until and since > until:
             raise HTTPException(422, "Invalid history interval")
@@ -150,6 +152,24 @@ def payment_router(dependency: Any) -> APIRouter:
         if identity:
             service.get("transactions", identity)
             query = query.where(table.c.entity_id == identity)
+        if not include_hidden:
+            tx = service.table("transactions")
+            visible = visible_account_ids(service)
+            query = query.where(
+                table.c.entity_id.in_(
+                    select(tx.c.id).where(
+                        tx.c.user_id == service.user_id,
+                        tx.c.account_id.in_(visible),
+                        or_(tx.c.target_account_id.is_(None), tx.c.target_account_id.in_(visible)),
+                    )
+                )
+            )
+            # A transaction may have been reassigned from a hidden account.
+            visible_text = visible_account_ids(service, as_text=True)
+            for snapshot in (table.c.before_data, table.c.after_data):
+                for key in ("account_id", "target_account_id"):
+                    account_id = snapshot[key].as_string()
+                    query = query.where(or_(account_id.is_(None), account_id.in_(visible_text)))
         # Dates refer to the change date in Sao Paulo, not the payment/due date.
         changed_day = cast(func.timezone("America/Sao_Paulo", table.c.created_at), Date)
         if since:

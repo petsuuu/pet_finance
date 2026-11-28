@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings
@@ -36,9 +36,21 @@ from app.services.ledger import Ledger
 from app.services.merchants import merchants_router
 from app.services.payments import payment_router
 from app.services.plans import plans_router
+from app.services.reconciliation import (
+    ReconciliationCommit,
+    ReconciliationPreview,
+)
+from app.services.reconciliation import (
+    commit as reconcile_commit,
+)
+from app.services.reconciliation import (
+    preview as reconcile_preview,
+)
 from app.services.recurrences import lock
 from app.services.schedules import schedules_router
+from app.services.scoping import visible_account_ids
 from app.services.spending import spending_router
+from app.services.transfers import TransferCreate, transfer
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -126,6 +138,20 @@ def create_app(settings: Settings) -> FastAPI:
             ensure_current_budgets(service)
         return result
 
+    @api.post("/api/v1/reconciliation/preview")
+    def preview_reconciliation(
+        body: ReconciliationPreview, service: Service, include_hidden: bool = True
+    ) -> dict[str, Any]:
+        return reconcile_preview(service, body, settings.api_token, include_hidden=include_hidden)
+
+    @api.post("/api/v1/reconciliation/commit", status_code=201)
+    def commit_reconciliation(body: ReconciliationCommit, service: Service) -> dict[str, Any]:
+        return reconcile_commit(service, body, settings.api_token)
+
+    @api.post("/api/v1/transfers", status_code=201)
+    def create_transfer(body: TransferCreate, service: Service) -> dict[str, Any]:
+        return transfer(service, body)
+
     @api.get("/api/v1/transactions")
     def transactions(
         service: Service,
@@ -134,15 +160,22 @@ def create_app(settings: Settings) -> FastAPI:
         account_id: UUID | None = None,
         category_id: UUID | None = None,
         status: Status | None = None,
-        type: Kind | None = None,
+        type: Kind | Literal["TRANSFER", "ADJUSTMENT"] | None = None,
         search: str | None = None,
         tag: UUID | None = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
         offset: Annotated[int, Query(ge=0)] = 0,
         archive_mode: Literal["active", "archived", "all"] = "active",
+        include_hidden: bool = True,
     ) -> list[dict[str, Any]]:
         table = service.table("transactions")
         query = select(table).where(table.c.user_id == settings.user_id)
+        if not include_hidden:
+            visible = visible_account_ids(service)
+            query = query.where(
+                table.c.account_id.in_(visible),
+                or_(table.c.target_account_id.is_(None), table.c.target_account_id.in_(visible)),
+            )
         if archive_mode == "active":
             query = query.where(table.c.archived_at.is_(None))
         elif archive_mode == "archived":
@@ -189,6 +222,8 @@ def create_app(settings: Settings) -> FastAPI:
         if service.get("transactions", identity)["status"] == "CANCELLED":
             raise HTTPException(409, "Cancelled transactions cannot be edited")
         before = service.get("transactions", identity)
+        if before["type"] in {"TRANSFER", "ADJUSTMENT"}:
+            raise HTTPException(409, "Financial movements cannot be edited directly")
         if body.account_id is not None and body.account_id != before["account_id"]:
             if before.get("archived_at") is not None or before.get("baseline_included"):
                 raise HTTPException(409, "Archived or baseline transactions cannot change accounts")
@@ -234,6 +269,8 @@ def create_app(settings: Settings) -> FastAPI:
         before = service.get("transactions", identity)
         if before["status"] == "CANCELLED":
             return before
+        if before["type"] in {"TRANSFER", "ADJUSTMENT"}:
+            raise HTTPException(409, "Financial movements require a dedicated reversal")
         return service.patch("transactions", identity, {"status": "CANCELLED"})
 
     @api.get("/api/v1/audit/transactions")

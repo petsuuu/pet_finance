@@ -108,7 +108,7 @@ def test_rebased_agenda_and_dashboard_ignore_archives_and_pre_cutoff_payments(
     )
     assert recurrence.status_code == 201, recurrence.text
 
-    params = {"year": 2026, "month": 11, "as_of": "2026-11-12"}
+    params: dict[str, str | int] = {"year": 2026, "month": 11, "as_of": "2026-11-12"}
     dashboard = client.get("/api/v1/dashboard/monthly", params=params).json()
     assert dashboard["current_balance"] == "1836.73"
     assert dashboard["expense_month"] == "0"

@@ -42,7 +42,12 @@ def test_dashboard_distinguishes_balance_result_and_commitments(client: TestClie
             "start_date": "2026-10-01",
         },
     ).json()["id"]
-    params = {"year": 2026, "month": 10, "as_of": "2026-10-04", "safety_margin": "100"}
+    params: dict[str, str | int] = {
+        "year": 2026,
+        "month": 10,
+        "as_of": "2026-10-04",
+        "safety_margin": "100",
+    }
     data = client.get("/api/v1/dashboard/monthly", params=params).json()
     assert data["current_balance"] == "1050.00"
     assert data["month_result"] == "50.00"

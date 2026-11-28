@@ -75,7 +75,7 @@ def test_agenda_rest_read_only_and_date_validation(client: TestClient) -> None:
             "start_date": "2026-10-01",
         },
     )
-    params = {"year": 2026, "month": 10, "as_of": "2026-10-05"}
+    params: dict[str, str | int] = {"year": 2026, "month": 10, "as_of": "2026-10-05"}
     result = client.get("/api/v1/dashboard/agenda", params=params)
     assert result.status_code == 200
     assert result.json()["summary"]["pending"]["amount"] == "20.00"

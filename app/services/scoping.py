@@ -7,9 +7,20 @@ history queries but cannot inflate the available cash or projections.
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import String, cast, or_, select
+from sqlalchemy.sql import Select
 
 from app.services.ledger import Ledger
+
+
+def visible_account_ids(service: Ledger, *, as_text: bool = False) -> Select[tuple[object]]:
+    accounts = service.table("accounts")
+    identity = cast(accounts.c.id, String) if as_text else accounts.c.id
+    return select(identity).where(
+        accounts.c.user_id == service.user_id,
+        accounts.c.active.is_(True),
+        accounts.c.include_in_summary.is_(True),
+    )
 
 
 def rows(service: Ledger, name: str) -> list[dict[str, Any]]:

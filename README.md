@@ -18,10 +18,11 @@ ainda não foi publicada, portanto não há snapshot de produção legado.
 Antes de qualquer deploy manual autorizado, capture o snapshot usando a ferramenta
 MCP `financial_audit_snapshot` ou `GET /api/v1/audit/financial-snapshot`.
 Guarde **o objeto de resposta completo** de fonte autenticada. Após o deploy,
-chame `compare_financial_audit(baseline=...)` ou
-`POST /api/v1/audit/financial-snapshot/compare` com
-`{"baseline": <objeto anterior>}`. O comparador captura os dados atuais e
-retorna `MATCH` ou `REVIEW_REQUIRED` com contagens/hashes SHA-256 por seção
+chame `compare_financial_audit(baseline=..., include_hidden=true)` no MCP 0.5.0
+ou `POST /api/v1/audit/financial-snapshot/compare` com
+`{"baseline": <objeto anterior>}`. No MCP 0.5.0, a captura integral também
+exige `financial_audit_snapshot(include_hidden=true)`. O comparador captura os
+dados atuais e retorna `MATCH` ou `REVIEW_REQUIRED` com contagens/hashes SHA-256 por seção
 e saldos alterados por conta. Nunca execute pagamentos, transferências ou
 correções a partir de resultados sem revisão e autorização.
 
@@ -463,3 +464,31 @@ installment, not confirmed payoff or spendable cash. All suggestions are read-on
 Growth requires three observed complete preceding calendar months and two consecutive
 increases; incomplete history yields no persistent-growth claim. Actual vacation
 spending stays visible. No new forecasts, cancellations or financial mutations.
+
+
+## Transferências e conciliação (0.5.0)
+
+- POST /api/v1/transfers: account_id, target_account_id, amount,
+  transaction_date, description e idempotency_key. Registra movimentação já
+  realizada; não executa operações bancárias.
+- POST /api/v1/reconciliation/preview: account_id, observed_balance e reason.
+  A prévia não altera o saldo. Confira a diferença antes de confirmar.
+- POST /api/v1/reconciliation/commit: mesmos campos, expected_balance,
+  preview_token e idempotency_key. Prévia divergente exige nova conferência.
+- No MCP, use `request_movement_approval` com o corpo completo da operação.
+  Abra o link do Pet Finance, autentique-se com a senha de conexão e confira os
+  dados antes de clicar em **Aprovar lançamento**. Volte ao chat para concluir
+  pelo `create_transfer` ou `reconciliation_commit`, com o mesmo corpo,
+  `approval_id` e `confirmed=true`. A aprovação expira em dez minutos e fica
+  vinculada ao cliente OAuth, à operação e à chave de idempotência.
+- O token HMAC da prévia vincula a conciliação ao saldo registrado e aos dados
+  conferidos. A aprovação do titular ocorre no navegador. Chamadas REST diretas
+  usam a credencial administrativa separada e devem ser autorizadas pelo seu operador.
+- Listas, histórico, qualidade e prévia de conciliação no MCP protegem contas
+  ocultas por padrão. Solicite `include_hidden=true` para uma consulta explícita.
+  Snapshots, sua comparação e o histórico de rebases requerem esse opt-in
+  porque cobrem todo o livro financeiro.
+- A migração 0011 aceita ADJUSTMENT negativo. Downgrade é bloqueado se
+  houver ajustes negativos; nunca apague lançamentos para forçar reversão.
+- Antes da publicação, faça backup, valide migração em cópia isolada e compare
+  snapshots financeiros. Merge e deploy requerem autorização separada.
