@@ -26,10 +26,7 @@ def setup_transfer(client: TestClient) -> dict[str, str]:
 def balances(client: TestClient) -> dict[str, Decimal]:
     response = client.get("/api/v1/accounts")
     assert response.status_code == 200
-    return {
-        row["account_id"]: Decimal(str(row["current_balance"]))
-        for row in response.json()
-    }
+    return {row["account_id"]: Decimal(str(row["current_balance"])) for row in response.json()}
 
 
 def test_transfer_atomic_balances_and_replay(client: TestClient) -> None:
@@ -48,12 +45,11 @@ def test_transfer_atomic_balances_and_replay(client: TestClient) -> None:
     assert len(rows) == 1
     audit = client.get("/api/v1/audit/transactions").json()
     assert any(str(row["entity_id"]) == first.json()["id"] for row in audit)
-    assert client.patch(
-        f"/api/v1/transactions/{first.json()['id']}", json={"amount": "1"}
-    ).status_code == 409
-    assert client.post(
-        f"/api/v1/transactions/{first.json()['id']}/cancel"
-    ).status_code == 409
+    assert (
+        client.patch(f"/api/v1/transactions/{first.json()['id']}", json={"amount": "1"}).status_code
+        == 409
+    )
+    assert client.post(f"/api/v1/transactions/{first.json()['id']}/cancel").status_code == 409
     assert balances(client) == after
 
 
