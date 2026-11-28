@@ -1103,9 +1103,11 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
             page.get_by_role("button", name="Ver lançamento").click()
             expect(page.get_by_text(detail, exact=True)).to_be_visible()
             assert PASSWORD not in page.content()
-            assert call(
+            pending_result = call(
                 next_tool, {"body": body, "confirmed": True, "approval_id": approval_id}
-            ).get("isError")
+            )
+            assert pending_result.get("isError")
+            assert "Owner approval is pending" in str(pending_result["content"])
             page.get_by_role("button", name="Aprovar lançamento").click()
             expect(page.get_by_role("heading", name="Lançamento aprovado")).to_be_visible()
             browser.close()
