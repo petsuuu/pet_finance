@@ -18,10 +18,11 @@ ainda não foi publicada, portanto não há snapshot de produção legado.
 Antes de qualquer deploy manual autorizado, capture o snapshot usando a ferramenta
 MCP `financial_audit_snapshot` ou `GET /api/v1/audit/financial-snapshot`.
 Guarde **o objeto de resposta completo** de fonte autenticada. Após o deploy,
-chame `compare_financial_audit(baseline=...)` ou
-`POST /api/v1/audit/financial-snapshot/compare` com
-`{"baseline": <objeto anterior>}`. O comparador captura os dados atuais e
-retorna `MATCH` ou `REVIEW_REQUIRED` com contagens/hashes SHA-256 por seção
+chame `compare_financial_audit(baseline=..., include_hidden=true)` no MCP 0.5.0
+ou `POST /api/v1/audit/financial-snapshot/compare` com
+`{"baseline": <objeto anterior>}`. No MCP 0.5.0, a captura integral também
+exige `financial_audit_snapshot(include_hidden=true)`. O comparador captura os
+dados atuais e retorna `MATCH` ou `REVIEW_REQUIRED` com contagens/hashes SHA-256 por seção
 e saldos alterados por conta. Nunca execute pagamentos, transferências ou
 correções a partir de resultados sem revisão e autorização.
 
