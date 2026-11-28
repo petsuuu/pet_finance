@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from playwright.sync_api import Route, sync_playwright
+from playwright.sync_api import Route, expect, sync_playwright
 from sqlalchemy import text
 
 from app.core.config import Settings
@@ -283,7 +283,7 @@ def test_browser_form_origin_and_csrf_cookie(mcp_client: TestClient) -> None:
             def forward(route: Route) -> None:
                 request = route.request
                 if urlsplit(request.url).netloc != urlsplit(ORIGIN).netloc:
-                    route.fulfill(status=200, content_type="text/html", body="Connected")
+                    route.abort()
                     return
                 headers = request.all_headers()
                 # Only the real browser's Cookie header can satisfy the CSRF check.
@@ -303,7 +303,13 @@ def test_browser_form_origin_and_csrf_cookie(mcp_client: TestClient) -> None:
                         origin=headers.get("origin"),
                         status=response.status_code,
                         cookie=bool(headers.get("cookie")),
+                        location=response.headers.get("location"),
                     )
+                # Keep the actual redirect header for assertion without sending a
+                # synthetic authorization grant to the real OAuth callback.
+                if response.status_code == 303:
+                    route.fulfill(status=200, content_type="text/html", body="Synthetic callback")
+                    return
                 route.fulfill(
                     status=response.status_code, headers=response_headers, body=response.content
                 )
@@ -318,8 +324,15 @@ def test_browser_form_origin_and_csrf_cookie(mcp_client: TestClient) -> None:
             assert observed["cookie"] is True
             assert observed["origin"] == ("null" if old_policy else ORIGIN)
             assert observed["status"] == (400 if old_policy else 303)
-            if not old_policy:
-                assert page.url.startswith(CALLBACK + "?")
+            if old_policy:
+                assert observed["location"] is None
+            else:
+                location = urlsplit(observed["location"])
+                query = parse_qs(location.query)
+                assert location._replace(query="").geturl() == CALLBACK
+                assert query["iss"] == [ORIGIN]
+                assert len(query["code"]) == 1 and query["code"][0]
+                expect(page.get_by_text("Synthetic callback", exact=True)).to_be_visible()
             context.close()
         browser.close()
 
@@ -1061,19 +1074,47 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
             headers={"Origin": ORIGIN},
         )
         assert denied.status_code == 401
-        review = mcp_client.post("/movement-approval/review", data=args, headers={"Origin": ORIGIN})
-        assert review.status_code == 200, review.text
-        assert PASSWORD not in review.text
-        assert detail in review.text
-        review_id = re.search(r'name="review_id" value="([^"]+)"', review.text)
-        assert review_id
-        assert call(next_tool, {"body": body, "confirmed": True, "approval_id": approval_id}).get(
-            "isError"
-        )
-        approved = mcp_client.post(
-            "/movement-approval", data={"review_id": review_id[1]}, headers={"Origin": ORIGIN}
-        )
-        assert approved.status_code == 200, approved.text
+        browser_posts: list[tuple[str, str | None, int]] = []
+
+        def forward(route: Route) -> None:
+            request = route.request
+            url = urlsplit(request.url)
+            if url.hostname != urlsplit(ORIGIN).hostname:
+                route.abort()
+                return
+            headers = request.all_headers()
+            response = mcp_client.request(
+                request.method, request.url, headers=headers, content=request.post_data
+            )
+            if request.method == "POST":
+                browser_posts.append((url.path, headers.get("origin"), response.status_code))
+            route.fulfill(
+                status=response.status_code, headers=dict(response.headers), body=response.content
+            )
+
+        before_approval = mcp_client.get("/api/v1/transactions", headers=headers).json()
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page()
+            page.route("**/*", forward)
+            page.goto(pending["approval_url"])
+            expect(page.get_by_text(detail, exact=True)).to_have_count(0)
+            page.get_by_label("Senha de conexão").fill(PASSWORD)
+            page.get_by_role("button", name="Ver lançamento").click()
+            expect(page.get_by_text(detail, exact=True)).to_be_visible()
+            assert PASSWORD not in page.content()
+            assert call(
+                next_tool, {"body": body, "confirmed": True, "approval_id": approval_id}
+            ).get("isError")
+            page.get_by_role("button", name="Aprovar lançamento").click()
+            expect(page.get_by_role("heading", name="Lançamento aprovado")).to_be_visible()
+            browser.close()
+
+        assert browser_posts == [
+            ("/movement-approval/review", ORIGIN, 200),
+            ("/movement-approval", ORIGIN, 200),
+        ]
+        assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before_approval
         return approval_id
 
     body = {
