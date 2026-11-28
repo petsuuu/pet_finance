@@ -1,7 +1,64 @@
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from starlette.types import Message, Receive, Scope, Send
+
+from app.core.config import Settings
+from app.db.database import build_engine
+from app.main import create_app
+
+
+def test_account_and_audit_are_committed_before_http_201(migrate: None) -> None:
+    settings = Settings()
+    api = create_app(settings)
+    observer = build_engine(settings.database_url)
+    name = "Reconciliation response ordering"
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        async def check_persistence(message: Message) -> None:
+            if message["type"] == "http.response.start" and message["status"] == 201:
+                with observer.connect() as connection:
+                    account_id: UUID = connection.execute(
+                        text("""SELECT account_id FROM account_balances
+                            WHERE user_id = :owner AND name = :name AND active
+                            AND include_in_summary AND current_balance = 100"""),
+                        {"owner": settings.user_id, "name": name},
+                    ).scalar_one()
+                    assert (
+                        connection.execute(
+                            text("""SELECT count(*) FROM audit_log WHERE user_id = :owner
+                            AND entity_id = :account AND entity_type = 'accounts'
+                            AND action = 'CREATE'"""),
+                            {"owner": settings.user_id, "account": account_id},
+                        ).scalar_one()
+                        == 1
+                    )
+            await send(message)
+
+        await api(scope, receive, check_persistence)
+
+    try:
+        with TestClient(app, headers={"Authorization": "Bearer " + settings.api_token}) as client:
+            response = client.post(
+                "/api/v1/accounts", json={"name": name, "opening_balance": "100"}
+            )
+            assert response.status_code == 201
+            preview = client.post(
+                "/api/v1/reconciliation/preview",
+                params={"include_hidden": False},
+                json={
+                    "account_id": response.json()["id"],
+                    "observed_balance": "90",
+                    "reason": "Synthetic statement",
+                },
+            )
+            assert preview.status_code == 200, preview.text
+            assert Decimal(str(preview.json()["recorded_balance"])) == 100
+    finally:
+        observer.dispose()
 
 
 @pytest.mark.parametrize("observed", ["80.00", "120.00", "-20.00"])

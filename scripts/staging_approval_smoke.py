@@ -3,8 +3,8 @@
 import base64
 import hashlib
 import os
-import re
 from decimal import Decimal
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -26,8 +26,8 @@ def main() -> None:
         registered = client.post("/oauth/register", json={"redirect_uris": [CALLBACK]})
         registered.raise_for_status()
         identity = registered.json()["client_id"]
-        page = client.get(
-            "/oauth/authorize",
+        authorization = httpx.URL(
+            ORIGIN + "/oauth/authorize",
             params={
                 "client_id": identity,
                 "redirect_uri": CALLBACK,
@@ -38,16 +38,18 @@ def main() -> None:
                 "state": "synthetic-staging",
             },
         )
-        page.raise_for_status()
-        login = re.search(r'name="login" value="([^"]+)"', page.text)
-        assert login
-        response = client.post(
-            "/oauth/approve",
-            data={"login": login[1], "password": password},
-            headers={"Origin": ORIGIN},
-        )
-        assert response.status_code == 303
-        query = parse_qs(urlsplit(response.headers["location"]).query)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(ignore_https_errors=True)
+            # Capture the registered callback locally without contacting an external service.
+            page.route(CALLBACK + "?**", lambda route: route.fulfill(status=200, body="Staging"))
+            page.goto(str(authorization))
+            page.get_by_label("Senha de conexão").fill(password)
+            with page.expect_response(ORIGIN + "/oauth/approve") as response:
+                page.get_by_role("button", name="Autorizar conexão").click()
+            assert response.value.status == 303
+            query = parse_qs(urlsplit(response.value.headers["location"]).query)
+            browser.close()
         assert query["state"] == ["synthetic-staging"]
         issued = client.post(
             "/oauth/token",
@@ -63,7 +65,7 @@ def main() -> None:
         issued.raise_for_status()
         token = issued.json()["access_token"]
 
-        def call(name: str, arguments: dict) -> dict:
+        def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             result = client.post(
                 "/mcp",
                 headers={
@@ -79,13 +81,15 @@ def main() -> None:
                 },
             )
             result.raise_for_status()
-            return result.json()["result"]
+            payload: dict[str, Any] = result.json()["result"]
+            return payload
 
-        initial = call("list_accounts", {})["structuredContent"]["items"]
+        all_accounts = {"include_hidden": True}
+        initial = call("list_accounts", all_accounts)["structuredContent"]["items"]
         initial_balances = {
             item["account_id"]: Decimal(str(item["current_balance"])) for item in initial
         }
-        initial_history = call("list_reconciliations", {})["structuredContent"]["items"]
+        initial_history = call("list_reconciliations", all_accounts)["structuredContent"]["items"]
         operations = []
         for index in range(3):
             account = client.post(
@@ -99,8 +103,11 @@ def main() -> None:
                 "observed_balance": str(90 + index),
                 "reason": "Synthetic staging",
             }
+            assert account.json()["active"] and account.json()["include_in_summary"]
             preview = call("reconciliation_preview", {"body": observed})
             assert not preview.get("isError"), preview
+            assert preview["structuredContent"]["account_id"] == observed["account_id"]
+            assert Decimal(str(preview["structuredContent"]["recorded_balance"])) == 100
             body = {
                 **observed,
                 "expected_balance": "100",
@@ -133,6 +140,9 @@ def main() -> None:
                 tab.close()
             browser.close()
 
+        history = call("list_reconciliations", all_accounts)["structuredContent"]["items"]
+        assert history == initial_history
+
         refreshed = client.post(
             "/oauth/token",
             data={
@@ -143,6 +153,7 @@ def main() -> None:
         )
         refreshed.raise_for_status()
         token = refreshed.json()["access_token"]
+        reconciled_ids = set()
         for body, approval in operations:
             arguments = {
                 "body": body,
@@ -151,19 +162,28 @@ def main() -> None:
             }
             result = call("reconciliation_commit", arguments)
             assert not result.get("isError"), result
+            reconciled_ids.add(result["structuredContent"]["id"])
             replay = call("reconciliation_commit", arguments)
             assert replay["structuredContent"]["id"] == result["structuredContent"]["id"]
-        balances = call("list_accounts", {})["structuredContent"]["items"]
+        balances = call("list_accounts", all_accounts)["structuredContent"]["items"]
         expected = dict(initial_balances)
         for body, _ in operations:
             expected[body["account_id"]] = Decimal(body["observed_balance"])
-        actual = {
-            item["account_id"]: Decimal(str(item["current_balance"])) for item in balances
-        }
+        actual = {item["account_id"]: Decimal(str(item["current_balance"])) for item in balances}
         assert actual == expected, f"Synthetic balances: expected {expected}, got {actual}"
-        history = call("list_reconciliations", {})["structuredContent"]["items"]
-        assert len(history) == len(initial_history) + 3
-        print("STAGING PASS: 3 browser approvals, OAuth refresh, 3 adjustments, no duplicates")
+        history = call("list_reconciliations", all_accounts)["structuredContent"]["items"]
+        assert len(reconciled_ids) == 3
+        assert {row["id"] for row in history} == {
+            row["id"] for row in initial_history
+        } | reconciled_ids
+        audit = client.get("/api/v1/audit/transactions", headers=headers)
+        audit.raise_for_status()
+        audited = [row["entity_id"] for row in audit.json() if row["action"] == "RECONCILE"]
+        assert all(audited.count(identity) == 1 for identity in reconciled_ids)
+        print(
+            "STAGING PASS: HTTPS Chromium OAuth PKCE, 3 two-step approvals, OAuth refresh, "
+            "3 adjustments and audit events without duplicates, baseline balances preserved"
+        )
 
 
 if __name__ == "__main__":
