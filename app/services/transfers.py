@@ -75,7 +75,7 @@ def transfer(service: Ledger, body: TransferCreate) -> dict[str, Any]:
     if duplicate:
         raise HTTPException(409, "Matching transfer already exists; review before retrying")
     balances = service.table("account_balances")
-    balance = service.connection.execute(
+    balance: Decimal = service.connection.execute(
         select(balances.c.current_balance).where(
             balances.c.user_id == service.user_id,
             balances.c.account_id == body.account_id,
