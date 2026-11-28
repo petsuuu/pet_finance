@@ -463,3 +463,24 @@ installment, not confirmed payoff or spendable cash. All suggestions are read-on
 Growth requires three observed complete preceding calendar months and two consecutive
 increases; incomplete history yields no persistent-growth claim. Actual vacation
 spending stays visible. No new forecasts, cancellations or financial mutations.
+
+
+## Transferências e conciliação (0.5.0)
+
+- POST /api/v1/transfers: account_id, target_account_id, amount,
+  transaction_date, description e idempotency_key. Registra movimentação já
+  realizada; não executa operações bancárias.
+- POST /api/v1/reconciliation/preview: account_id, observed_balance e reason.
+  A prévia não altera o saldo. Confira a diferença antes de confirmar.
+- POST /api/v1/reconciliation/commit: mesmos campos, expected_balance,
+  preview_token e idempotency_key. Prévia divergente exige nova conferência.
+- MCP: create_transfer e reconciliation_commit exigem confirmed=true;
+  reconciliation_preview, list_transfers e list_reconciliations são leituras.
+  As listas omitem movimentações envolvendo contas ocultas por padrão;
+  include_hidden=true é reservado à consulta explicitamente solicitada.
+- O token de prévia verifica consistência, não autentica consentimento humano.
+  A confirmação MCP é declarada pelo cliente autenticado.
+- A migração 0011 aceita ADJUSTMENT negativo. Downgrade é bloqueado se
+  houver ajustes negativos; nunca apague lançamentos para forçar reversão.
+- Antes da publicação, faça backup, valide migração em cópia isolada e compare
+  snapshots financeiros. Merge e deploy requerem autorização separada.
