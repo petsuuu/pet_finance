@@ -1399,7 +1399,9 @@ def test_movement_session_persistence_expiry_and_logout(mcp_client: TestClient) 
 
     def pending(access: str) -> str:
         result = rpc(
-            mcp_client, access, "tools/call",
+            mcp_client,
+            access,
+            "tools/call",
             {"name": "request_movement_approval", "arguments": {"body": body}},
         ).json()["result"]
         assert not result.get("isError"), result
@@ -1426,25 +1428,33 @@ def test_movement_session_persistence_expiry_and_logout(mcp_client: TestClient) 
     assert 'name="password"' not in mcp_client.get(f"/movement-approval/{second}").text
     assert review(second).status_code == 200
     unapproved = rpc(
-        mcp_client, token, "tools/call",
-        {"name": "create_transfer", "arguments": {
-            "body": body, "confirmed": True, "approval_id": second,
-        }},
+        mcp_client,
+        token,
+        "tools/call",
+        {
+            "name": "create_transfer",
+            "arguments": {"body": body, "confirmed": True, "approval_id": second},
+        },
     ).json()["result"]
     assert unapproved.get("isError")
     other_id, other_code = grant(mcp_client)
     other = exchange(mcp_client, other_id, other_code).json()["access_token"]
     assert review(pending(other)).status_code == 401
-    assert mcp_client.post(
-        "/movement-approval/logout", headers={"Origin": "https://example.com"}
-    ).status_code == 403
-    assert mcp_client.post(
-        "/movement-approval/logout", headers={"Origin": ORIGIN}
-    ).status_code == 200
+    assert (
+        mcp_client.post(
+            "/movement-approval/logout", headers={"Origin": "https://example.com"}
+        ).status_code
+        == 403
+    )
+    assert (
+        mcp_client.post("/movement-approval/logout", headers={"Origin": ORIGIN}).status_code == 200
+    )
     assert review(second).status_code == 401
-    mcp_client.cookies.set(SESSION_COOKIE, session, domain="pet-finance.example",
-                           path="/movement-approval")
+    mcp_client.cookies.set(
+        SESSION_COOKIE, session, domain="pet-finance.example", path="/movement-approval"
+    )
     assert review(second).status_code == 401
+    mcp_client.cookies.clear()
     assert review(second, PASSWORD).status_code == 200
     fresh = mcp_client.cookies.get(SESSION_COOKIE)
     assert fresh
