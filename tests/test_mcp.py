@@ -1098,9 +1098,11 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
             page = browser.new_page()
             page.route("**/*", forward)
             page.goto(pending["approval_url"])
+            expect(page.get_by_text("Etapa 1 de 2:", exact=False)).to_be_visible()
             expect(page.get_by_text(detail, exact=True)).to_have_count(0)
             page.get_by_label("Senha de conexão").fill(PASSWORD)
             page.get_by_role("button", name="Ver lançamento").click()
+            expect(page.get_by_text("Etapa 2 de 2:", exact=False)).to_be_visible()
             expect(page.get_by_text(detail, exact=True)).to_be_visible()
             assert PASSWORD not in page.content()
             pending_result = call(
