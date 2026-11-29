@@ -1054,6 +1054,7 @@ def test_mcp_financial_movements_require_confirmation(mcp_client: TestClient) ->
         return result
 
     def approve(body: dict[str, Any]) -> str:
+        mcp_client.cookies.clear()
         result = call("request_movement_approval", {"body": body})
         assert not result.get("isError"), result
         pending = result["structuredContent"]
@@ -1373,3 +1374,103 @@ def test_mcp_generic_listings_protect_hidden_accounts(mcp_client: TestClient) ->
     assert mcp_client.get("/api/v1/accounts", headers=headers).json() == before_accounts
     assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before_transactions
     assert mcp_client.get("/api/v1/audit/transactions", headers=headers).json() == before_audit
+
+
+def test_movement_session_persistence_expiry_and_logout(mcp_client: TestClient) -> None:
+    from app.services.movement_approval import SESSION_COOKIE
+
+    identity, code = grant(mcp_client)
+    token = exchange(mcp_client, identity, code).json()["access_token"]
+    headers = {"Authorization": "Bearer test-token"}
+    accounts = [
+        mcp_client.post(
+            "/api/v1/accounts", headers=headers, json={"name": name, "opening_balance": "100"}
+        ).json()["id"]
+        for name in ("Session origin", "Session destination")
+    ]
+    body = {
+        "account_id": accounts[0],
+        "target_account_id": accounts[1],
+        "amount": "10",
+        "description": "Synthetic session transfer",
+        "transaction_date": "2025-01-01",
+        "idempotency_key": "session-transfer",
+    }
+
+    def pending(access: str) -> str:
+        result = rpc(
+            mcp_client,
+            access,
+            "tools/call",
+            {"name": "request_movement_approval", "arguments": {"body": body}},
+        ).json()["result"]
+        assert not result.get("isError"), result
+        return str(result["structuredContent"]["approval_id"])
+
+    def review(request_id: str, password: str = "") -> Any:
+        return mcp_client.post(
+            "/movement-approval/review",
+            data={"request_id": request_id, "password": password},
+            headers={"Origin": ORIGIN},
+        )
+
+    before = mcp_client.get("/api/v1/transactions", headers=headers).json()
+    first = pending(token)
+    assert review(first).status_code == 401
+    authenticated = review(first, PASSWORD)
+    assert authenticated.status_code == 200
+    cookie_header = authenticated.headers["set-cookie"].lower()
+    for attribute in ("secure", "httponly", "samesite=strict", "max-age=2592000"):
+        assert attribute in cookie_header
+    session = mcp_client.cookies.get(SESSION_COOKIE)
+    assert session
+    second = pending(token)
+    assert 'name="password"' not in mcp_client.get(f"/movement-approval/{second}").text
+    assert review(second).status_code == 200
+    unapproved = rpc(
+        mcp_client,
+        token,
+        "tools/call",
+        {
+            "name": "create_transfer",
+            "arguments": {"body": body, "confirmed": True, "approval_id": second},
+        },
+    ).json()["result"]
+    assert unapproved.get("isError")
+    other_id, other_code = grant(mcp_client)
+    other = exchange(mcp_client, other_id, other_code).json()["access_token"]
+    assert review(pending(other)).status_code == 401
+    assert (
+        mcp_client.post(
+            "/movement-approval/logout", headers={"Origin": "https://example.com"}
+        ).status_code
+        == 403
+    )
+    assert (
+        mcp_client.post("/movement-approval/logout", headers={"Origin": ORIGIN}).status_code == 200
+    )
+    assert review(second).status_code == 401
+    mcp_client.cookies.set(
+        SESSION_COOKIE, session, domain="pet-finance.example", path="/movement-approval"
+    )
+    assert review(second).status_code == 401
+    mcp_client.cookies.clear()
+    assert review(second, PASSWORD).status_code == 200
+    fresh = mcp_client.cookies.get(SESSION_COOKIE)
+    assert fresh
+    engine = build_engine(config().database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE oauth_records SET expires_at=now()-interval '1 second' WHERE id=:id"),
+                {"id": digest(fresh)},
+            )
+    finally:
+        engine.dispose()
+    assert review(second).status_code == 401
+    assert review(second, PASSWORD).status_code == 200
+    revoked = mcp_client.post("/oauth/revoke", data={"token": token, "client_id": identity})
+    assert revoked.status_code == 200
+    assert review(second, PASSWORD).status_code == 404
+    assert rpc(mcp_client, token, "tools/list", {}).status_code == 401
+    assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before

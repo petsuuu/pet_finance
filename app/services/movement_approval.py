@@ -17,6 +17,8 @@ from app.services.transfers import TransferCreate
 
 Movement = TransferCreate | ReconciliationCommit
 APPROVAL_TTL = 600
+SESSION_TTL = 30 * 86400
+SESSION_COOKIE = "__Secure-pet_movement_session"
 PATH = "/movement-approval"
 LOGGER = logging.getLogger("uvicorn.error")
 HEADERS = {
@@ -80,41 +82,71 @@ class MovementApproval:
         router = APIRouter(include_in_schema=False)
 
         @router.get(PATH + "/{request_id}")
-        def login(request_id: str) -> HTMLResponse:
+        def login(request: Request, request_id: str) -> HTMLResponse:
             LOGGER.info("movement_approval event=browser_opened")
+            with self.oauth.engine.connect() as conn:
+                record = self.oauth.load(conn, request_id, "movement_pending")
+                session = self.oauth.load(
+                    conn, request.cookies.get(SESSION_COOKIE, ""), "movement_session"
+                )
+            trusted = (
+                record is not None
+                and session is not None
+                and session.get("client_id") == record.get("client_id")
+            )
+            password_field = (
+                "<p>Sessão autenticada. Confira o lançamento.</p>"
+                if trusted
+                else '<label>Senha de conexão <input name="password" type="password" '
+                'required autocomplete="current-password"></label>'
+            )
             return HTMLResponse(
                 f"""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <title>Revisar lançamento no Pet Finance</title>
                 <h1>Revisar lançamento no Pet Finance</h1>
-                <p>Etapa 1 de 2: digite sua senha de conexão para ver os dados do lançamento.</p>
+                <p>Etapa 1 de 2: confirme sua sessão para ver os dados do lançamento.</p>
                 <p>O lançamento só será autorizado na próxima tela.
                 Se necessário, abra o link no Safari ou em outro navegador externo.</p>
                 <form method="post" action="{PATH}/review">
                 <input type="hidden" name="request_id" value="{escape(request_id)}">
-                <label>Senha de conexão <input name="password" type="password" required
-                autocomplete="current-password"></label>
+                {password_field}
                 <button type="submit">Ver lançamento</button></form></html>""",
                 headers=HEADERS,
             )
 
         @router.post(PATH + "/review")
         def review(
-            request: Request, request_id: str = Form(), password: str = Form()
+            request: Request, request_id: str = Form(), password: str = Form(default="")
         ) -> HTMLResponse:
             if request.headers.get("origin") != self.oauth.issuer:
                 LOGGER.warning("movement_approval event=origin_rejected")
                 raise HTTPException(403, "Invalid approval origin")
-            with self.oauth.engine.begin() as conn:
-                self.oauth.rate_limit(conn, "login_attempt", 20)
-            if not compare_digest(password.encode(), self.oauth.password.encode()):
-                LOGGER.warning("movement_approval event=password_rejected")
-                raise HTTPException(401, "Invalid connection password")
+            cookie = request.cookies.get(SESSION_COOKIE, "")
+            with self.oauth.engine.connect() as conn:
+                pending = self.oauth.load(conn, request_id, "movement_pending")
+                session = self.oauth.load(conn, cookie, "movement_session")
+            trusted = (
+                pending is not None
+                and session is not None
+                and session.get("client_id") == pending.get("client_id")
+            )
+            if not trusted:
+                with self.oauth.engine.begin() as conn:
+                    self.oauth.rate_limit(conn, "login_attempt", 20)
+                if not compare_digest(password.encode(), self.oauth.password.encode()):
+                    LOGGER.warning("movement_approval event=password_rejected")
+                    raise HTTPException(401, "Invalid connection password")
+            new_session = None
             with self.oauth.engine.begin() as conn:
                 record = self.oauth.load(conn, request_id, "movement_pending")
                 if record is None:
                     LOGGER.info("movement_approval event=request_unavailable")
                     raise HTTPException(404, "Approval request unavailable")
+                if not trusted:
+                    new_session = self.oauth.save(
+                        conn, "movement_session", {"client_id": record["client_id"]}, SESSION_TTL
+                    )
                 ledger = Ledger(conn, self.oauth.settings.user_id)
                 body = record["body"]
 
@@ -147,7 +179,7 @@ class MovementApproval:
                 f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>"
                 for label, value in lines.items()
             )
-            return HTMLResponse(
+            response = HTMLResponse(
                 f"""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <title>Autorizar lançamento no Pet Finance</title>
@@ -155,9 +187,35 @@ class MovementApproval:
                 <p>Etapa 2 de 2: confira os dados e pressione Aprovar lançamento.</p>
                 <form method="post" action="{PATH}">
                 <input type="hidden" name="review_id" value="{escape(review_id)}">
-                <button type="submit">Aprovar lançamento</button></form></html>""",
+                <button type="submit">Aprovar lançamento</button></form>
+                <form method="post" action="{PATH}/logout">
+                <button type="submit">Encerrar sessão</button></form></html>""",
                 headers=HEADERS,
             )
+
+            if new_session is not None:
+                response.set_cookie(
+                    SESSION_COOKIE,
+                    new_session,
+                    max_age=SESSION_TTL,
+                    secure=True,
+                    httponly=True,
+                    samesite="strict",
+                    path=PATH,
+                )
+            return response
+
+        @router.post(PATH + "/logout")
+        def logout(request: Request) -> HTMLResponse:
+            if request.headers.get("origin") != self.oauth.issuer:
+                raise HTTPException(403, "Invalid approval origin")
+            with self.oauth.engine.begin() as conn:
+                cookie = request.cookies.get(SESSION_COOKIE, "")
+                if self.oauth.load(conn, cookie, "movement_session") is not None:
+                    self.oauth.delete(conn, cookie)
+            response = HTMLResponse("Sessão encerrada.", headers=HEADERS)
+            response.delete_cookie(SESSION_COOKIE, path=PATH, secure=True, httponly=True)
+            return response
 
         @router.post(PATH)
         def approve(request: Request, review_id: str = Form()) -> HTMLResponse:

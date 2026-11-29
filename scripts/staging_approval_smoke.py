@@ -122,7 +122,7 @@ def main() -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             context = browser.new_context(ignore_https_errors=True)
-            for body, approval in reversed(operations):
+            for index, (body, approval) in enumerate(reversed(operations)):
                 arguments = {
                     "body": body,
                     "confirmed": True,
@@ -132,7 +132,12 @@ def main() -> None:
                 assert approval["approval_url"].startswith(ORIGIN + "/movement-approval/")
                 tab = context.new_page()
                 tab.goto(approval["approval_url"])
-                tab.get_by_label("Senha de conexão").fill(password)
+                password_field = tab.get_by_label("Senha de conexão")
+                if index == 0:
+                    expect(password_field).to_be_visible()
+                    password_field.fill(password)
+                else:
+                    expect(password_field).to_have_count(0)
                 tab.get_by_role("button", name="Ver lançamento").click()
                 expect(tab.get_by_text("Synthetic staging", exact=True)).to_be_visible()
                 assert call("reconciliation_commit", arguments).get("isError")
