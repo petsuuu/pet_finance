@@ -419,6 +419,13 @@ class OwnerOAuth:
                             for successor in self.refresh_pair(token):
                                 self.delete(connection, successor)
                         self.delete(connection, token)
+                        connection.execute(
+                            text("""DELETE FROM oauth_records
+                                WHERE user_id=:user AND payload->>'client_id'=:client
+                                AND kind IN ('movement_session', 'movement_pending',
+                                             'movement_approved')"""),
+                            {"user": self.settings.user_id, "client": client_id},
+                        )
             return JSONResponse({}, headers={"Cache-Control": "no-store"})
 
         return router
