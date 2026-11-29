@@ -1407,7 +1407,7 @@ def test_movement_session_persistence_expiry_and_logout(mcp_client: TestClient) 
         assert not result.get("isError"), result
         return str(result["structuredContent"]["approval_id"])
 
-    def review(request_id: str, password: str = "") -> httpx.Response:
+    def review(request_id: str, password: str = "") -> Any:
         return mcp_client.post(
             "/movement-approval/review",
             data={"request_id": request_id, "password": password},
