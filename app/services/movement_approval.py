@@ -88,7 +88,8 @@ class MovementApproval:
                 <title>Revisar lançamento no Pet Finance</title>
                 <h1>Revisar lançamento no Pet Finance</h1>
                 <p>Etapa 1 de 2: digite sua senha de conexão para ver os dados do lançamento.</p>
-                <p>O lançamento só será autorizado na próxima tela. Se necessário, abra o link no Safari ou em outro navegador externo.</p>
+                <p>O lançamento só será autorizado na próxima tela.
+                Se necessário, abra o link no Safari ou em outro navegador externo.</p>
                 <form method="post" action="{PATH}/review">
                 <input type="hidden" name="request_id" value="{escape(request_id)}">
                 <label>Senha de conexão <input name="password" type="password" required
