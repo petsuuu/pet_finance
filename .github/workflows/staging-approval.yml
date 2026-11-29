@@ -31,7 +31,7 @@ jobs:
       - run: |
           alembic upgrade head
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout /tmp/staging.key -out /tmp/staging.crt
-          uvicorn app.main:app --host 127.0.0.1 --port 8443 --ssl-keyfile /tmp/staging.key --ssl-certfile /tmp/staging.crt > /tmp/staging.log 2>&1 &
+          uvicorn app.main:app --host 127.0.0.1 --port 8443 --no-access-log --ssl-keyfile /tmp/staging.key --ssl-certfile /tmp/staging.crt > /tmp/staging.log 2>&1 &
           for i in {1..30}; do
             if curl -fsSk https://localhost:8443/health; then break; fi
             sleep 1

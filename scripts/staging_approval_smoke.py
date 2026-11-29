@@ -4,6 +4,7 @@ import base64
 import hashlib
 import os
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -180,6 +181,22 @@ def main() -> None:
         audit.raise_for_status()
         audited = [row["entity_id"] for row in audit.json() if row["action"] == "RECONCILE"]
         assert all(audited.count(identity) == 1 for identity in reconciled_ids)
+        logs = Path("/tmp/staging.log").read_text()
+        secrets = [
+            password,
+            issued.json()["access_token"],
+            issued.json()["refresh_token"],
+            token,
+            refreshed.json()["refresh_token"],
+            query["code"][0],
+            *[approval["approval_id"] for _, approval in operations],
+            *[body["preview_token"] for body, _ in operations],
+        ]
+        for secret in secrets:
+            assert secret not in logs, "Sensitive value leaked into application logs"
+        assert "movement_approval event=approved" in logs
+        assert "movement_approval event=browser_opened" in logs
+        print("PRIVACY PASS: synthetic secrets absent; safe lifecycle events retained")
         print(
             "STAGING PASS: HTTPS Chromium OAuth PKCE, 3 two-step approvals, OAuth refresh, "
             "3 adjustments and audit events without duplicates, baseline balances preserved"
