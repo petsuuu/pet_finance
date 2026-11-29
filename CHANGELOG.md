@@ -4,6 +4,14 @@ O pacote de aplicação `pet-finance` define a versão oficial do conector MCP e
 `pyproject.toml`. O servidor publica a mesma versão no handshake MCP e na
 ferramenta autenticada e somente leitura `plugin_info`.
 
+## [0.6.0] - Candidata a revisão (29/11/2026)
+
+- Sessão de aprovação do titular por até 30 dias, vinculada ao cliente OAuth.
+- Cookie seguro, HttpOnly e SameSite; encerramento e expiração da sessão.
+- Revogação OAuth invalida sessões e solicitações financeiras do cliente.
+- Aprovação explícita de cada operação ainda exigida no navegador.
+- Nenhuma migração financeira nova; sem merge ou deploy autorizado.
+
 ## [0.5.0] - Candidata a revisão (28/11/2026)
 
 - Transferências internas atômicas, com idempotência e validação de contas.
