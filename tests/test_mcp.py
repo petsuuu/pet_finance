@@ -1468,4 +1468,11 @@ def test_movement_session_persistence_expiry_and_logout(mcp_client: TestClient) 
     finally:
         engine.dispose()
     assert review(second).status_code == 401
+    assert review(second, PASSWORD).status_code == 200
+    revoked = mcp_client.post(
+        "/oauth/revoke", data={"token": token, "client_id": identity}
+    )
+    assert revoked.status_code == 200
+    assert review(second, PASSWORD).status_code == 404
+    assert rpc(mcp_client, token, "tools/list", {}).status_code == 401
     assert mcp_client.get("/api/v1/transactions", headers=headers).json() == before
