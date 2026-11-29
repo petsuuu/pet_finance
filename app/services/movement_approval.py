@@ -1,5 +1,6 @@
 """Separate owner approval for MCP ledger transfers and balance adjustments."""
 
+import logging
 from html import escape
 from secrets import compare_digest
 from typing import Any
@@ -17,6 +18,7 @@ from app.services.transfers import TransferCreate
 Movement = TransferCreate | ReconciliationCommit
 APPROVAL_TTL = 600
 PATH = "/movement-approval"
+LOGGER = logging.getLogger("uvicorn.error")
 HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -48,6 +50,7 @@ class MovementApproval:
                 {**payload(body), "client_id": token.client_id},
                 APPROVAL_TTL,
             )
+        LOGGER.info("movement_approval event=request_created")
         return {
             "approval_id": request_id,
             "approval_url": f"{self.oauth.issuer}{PATH}/{request_id}",
@@ -64,6 +67,7 @@ class MovementApproval:
             with self.oauth.engine.connect() as conn:
                 pending = self.oauth.load(conn, request_id, "movement_pending")
             if pending is not None and pending.get("client_id") == token.client_id:
+                LOGGER.info("movement_approval event=commit_pending")
                 raise ValueError("Owner approval is pending; finish both browser steps")
             raise ValueError("Owner approval is unavailable or expired; request a new approval")
         if record.get("client_id") != token.client_id:
@@ -77,11 +81,14 @@ class MovementApproval:
 
         @router.get(PATH + "/{request_id}")
         def login(request_id: str) -> HTMLResponse:
+            LOGGER.info("movement_approval event=browser_opened")
             return HTMLResponse(
                 f"""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+                <meta name="viewport" content="width=device-width,initial-scale=1">
                 <title>Revisar lançamento no Pet Finance</title>
                 <h1>Revisar lançamento no Pet Finance</h1>
-                <p>Digite sua senha de conexão para ver os dados do lançamento.</p>
+                <p>Etapa 1 de 2: digite sua senha de conexão para ver os dados do lançamento.</p>
+                <p>O lançamento só será autorizado na próxima tela. Se necessário, abra o link no Safari ou em outro navegador externo.</p>
                 <form method="post" action="{PATH}/review">
                 <input type="hidden" name="request_id" value="{escape(request_id)}">
                 <label>Senha de conexão <input name="password" type="password" required
@@ -95,14 +102,17 @@ class MovementApproval:
             request: Request, request_id: str = Form(), password: str = Form()
         ) -> HTMLResponse:
             if request.headers.get("origin") != self.oauth.issuer:
+                LOGGER.warning("movement_approval event=origin_rejected")
                 raise HTTPException(403, "Invalid approval origin")
             with self.oauth.engine.begin() as conn:
                 self.oauth.rate_limit(conn, "login_attempt", 20)
             if not compare_digest(password.encode(), self.oauth.password.encode()):
+                LOGGER.warning("movement_approval event=password_rejected")
                 raise HTTPException(401, "Invalid connection password")
             with self.oauth.engine.begin() as conn:
                 record = self.oauth.load(conn, request_id, "movement_pending")
                 if record is None:
+                    LOGGER.info("movement_approval event=request_unavailable")
                     raise HTTPException(404, "Approval request unavailable")
                 ledger = Ledger(conn, self.oauth.settings.user_id)
                 body = record["body"]
@@ -131,6 +141,7 @@ class MovementApproval:
                 review_id = self.oauth.save(
                     conn, "movement_review", {"request_id": request_id}, APPROVAL_TTL
                 )
+            LOGGER.info("movement_approval event=review_ready")
             details = "".join(
                 f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>"
                 for label, value in lines.items()
@@ -140,7 +151,7 @@ class MovementApproval:
                 <meta name="viewport" content="width=device-width,initial-scale=1">
                 <title>Autorizar lançamento no Pet Finance</title>
                 <h1>{title}</h1><dl>{details}</dl>
-                <p>Confira os dados antes de aprovar este lançamento.</p>
+                <p>Etapa 2 de 2: confira os dados e pressione Aprovar lançamento.</p>
                 <form method="post" action="{PATH}">
                 <input type="hidden" name="review_id" value="{escape(review_id)}">
                 <button type="submit">Aprovar lançamento</button></form></html>""",
@@ -150,14 +161,17 @@ class MovementApproval:
         @router.post(PATH)
         def approve(request: Request, review_id: str = Form()) -> HTMLResponse:
             if request.headers.get("origin") != self.oauth.issuer:
+                LOGGER.warning("movement_approval event=origin_rejected")
                 raise HTTPException(403, "Invalid approval origin")
             with self.oauth.engine.begin() as conn:
                 review = self.oauth.load(conn, review_id, "movement_review", lock=True)
                 if review is None:
+                    LOGGER.info("movement_approval event=review_unavailable")
                     raise HTTPException(404, "Approval review unavailable")
                 request_id = review["request_id"]
                 record = self.oauth.load(conn, request_id, "movement_pending", lock=True)
                 if record is None:
+                    LOGGER.info("movement_approval event=request_unavailable")
                     raise HTTPException(404, "Approval request unavailable")
                 self.oauth.delete(conn, review_id)
                 self.oauth.delete(conn, request_id)
@@ -168,6 +182,7 @@ class MovementApproval:
                     APPROVAL_TTL,
                     token=request_id,
                 )
+            LOGGER.info("movement_approval event=approved")
             return HTMLResponse(
                 '<!doctype html><html lang="pt-BR"><meta charset="utf-8">'
                 "<h1>Lançamento aprovado</h1><p>Volte ao chat para concluir o registro.</p></html>",
